@@ -49,14 +49,39 @@ export class GoogleOAuthService {
 
   private getEncryptionKey(): string {
     const key =
-      this.configService.get<string>('GOOGLE_ENCRYPTION_KEY') ||
-      this.configService.get<string>('JWT_SECRET');
+      (this.configService.get<string>('GOOGLE_ENCRYPTION_KEY') || '').trim() ||
+      (this.configService.get<string>('JWT_SECRET') || '').trim();
     if (!key) {
       throw new BadRequestException(
         'Server encryption key (GOOGLE_ENCRYPTION_KEY) is not configured',
       );
     }
     return key;
+  }
+
+  private getCandidateEncryptionKeys(): string[] {
+    const keys = [
+      (this.configService.get<string>('GOOGLE_ENCRYPTION_KEY') || '').trim(),
+      (this.configService.get<string>('JWT_SECRET') || '').trim(),
+    ].filter(Boolean);
+    return Array.from(new Set(keys));
+  }
+
+  private tryDecryptStoredSecret(cipherText?: string): { value: string | null; error?: string } {
+    if (!cipherText) return { value: null };
+    const keys = this.getCandidateEncryptionKeys();
+    if (keys.length === 0) {
+      return { value: null, error: 'Server encryption key (GOOGLE_ENCRYPTION_KEY) is not configured' };
+    }
+    let lastError = 'Unsupported state or unable to authenticate data';
+    for (const key of keys) {
+      try {
+        return { value: decryptSecret(cipherText, key) };
+      } catch (err: any) {
+        lastError = err?.message || lastError;
+      }
+    }
+    return { value: null, error: lastError };
   }
 
   private getStateSigningSecret(): string {
@@ -315,21 +340,43 @@ export class GoogleOAuthService {
       !conn.tokenExpiresAt || conn.tokenExpiresAt.getTime() <= Date.now() + 5 * 60 * 1000;
 
     if (!expiresSoon && conn.encryptedAccessToken) {
-      return {
-        accessToken: decryptSecret(conn.encryptedAccessToken, encKey),
-        connection: conn,
-      };
+      const accessDecrypted = this.tryDecryptStoredSecret(conn.encryptedAccessToken);
+      if (accessDecrypted.value) {
+        return {
+          accessToken: accessDecrypted.value,
+          connection: conn,
+        };
+      }
+      this.logger.warn(
+        `Access token decryption failed for ${conn.googleAccountEmail}: ${accessDecrypted.error}. Trying refresh token fallback.`,
+      );
     }
 
     // Refresh token flow
     if (!conn.encryptedRefreshToken) {
       conn.connectionStatus = GoogleConnectionStatus.REVOKED;
-      conn.lastError = 'Refresh token missing. Reconnect Google account with consent.';
+      conn.lastError = 'Refresh token missing. Please click Reconnect in Connected Accounts.';
       await conn.save();
-      throw new UnauthorizedException(conn.lastError);
+      throw new BadRequestException(conn.lastError);
     }
 
-    const refreshToken = decryptSecret(conn.encryptedRefreshToken, encKey);
+    const refreshDecrypted = this.tryDecryptStoredSecret(conn.encryptedRefreshToken);
+    if (!refreshDecrypted.value) {
+      const decryptMsg =
+        'Saved Google OAuth token could not be decrypted on this server (ensure GOOGLE_ENCRYPTION_KEY in server backend-crm/.env matches, or click Reconnect in Connected Accounts).';
+      conn.connectionStatus = GoogleConnectionStatus.ERROR;
+      conn.lastError = decryptMsg;
+      await conn.save();
+
+      await this.linkedSpreadsheetModel.updateMany(
+        { connectionId: conn._id, syncEnabled: true },
+        { $set: { syncStatus: 'paused', lastError: decryptMsg } },
+      );
+
+      throw new BadRequestException(decryptMsg);
+    }
+
+    const refreshToken = refreshDecrypted.value;
     const { clientId, clientSecret } = this.getOAuthCredentials();
 
     const refreshRes = await fetch('https://oauth2.googleapis.com/token', {
@@ -360,7 +407,7 @@ export class GoogleOAuthService {
         { $set: { syncStatus: 'paused', lastError: `Google token ${conn.connectionStatus}: ${errMsg}` } },
       );
 
-      throw new UnauthorizedException(`Google authorization error (${errMsg}). Please reconnect account.`);
+      throw new BadRequestException(`Google authorization error (${errMsg}). Please reconnect account.`);
     }
 
     conn.encryptedAccessToken = encryptSecret(refreshData.access_token, encKey);
@@ -441,12 +488,11 @@ export class GoogleOAuthService {
       .select('+encryptedAccessToken +encryptedRefreshToken');
     if (!conn) throw new NotFoundException('Google connection not found');
 
-    const encKey = this.getEncryptionKey();
-    const tokenToRevoke = conn.encryptedRefreshToken
-      ? decryptSecret(conn.encryptedRefreshToken, encKey)
-      : conn.encryptedAccessToken
-      ? decryptSecret(conn.encryptedAccessToken, encKey)
-      : '';
+    const refreshDecrypted = this.tryDecryptStoredSecret(conn.encryptedRefreshToken);
+    const accessDecrypted = refreshDecrypted.value
+      ? { value: null }
+      : this.tryDecryptStoredSecret(conn.encryptedAccessToken);
+    const tokenToRevoke = refreshDecrypted.value || accessDecrypted.value || '';
 
     if (tokenToRevoke) {
       try {

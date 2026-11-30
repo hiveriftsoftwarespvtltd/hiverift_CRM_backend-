@@ -115,6 +115,47 @@ describe('Google Sheets Two-Way Synchronization (Phases 1–4)', () => {
       expect(parsedUrl.searchParams.get('prompt')).toBe('consent');
       expect(parsedUrl.searchParams.get('state')).toContain('.');
     });
+
+    it('falls back cleanly to JWT_SECRET if token was encrypted with it, and throws BadRequestException on undecryptable key mismatch', async () => {
+      const legacyEncrypted = encryptSecret('access_tok_123', 'legacy_jwt_secret');
+      const saveFn = jest.fn().mockResolvedValue(true);
+      const mockConn: any = {
+        _id: '507f1f77bcf86cd799439011',
+        googleAccountEmail: 'user@example.com',
+        connectionStatus: 'connected',
+        tokenExpiresAt: new Date(Date.now() + 60 * 60 * 1000),
+        encryptedAccessToken: legacyEncrypted,
+        encryptedRefreshToken: encryptSecret('refresh_tok_123', 'legacy_jwt_secret'),
+        save: saveFn,
+      };
+      const mockModel: any = {
+        findOne: jest.fn().mockReturnValue({
+          select: jest.fn().mockReturnValue({
+            sort: jest.fn().mockResolvedValue(mockConn),
+          }),
+        }),
+      };
+      const mockLinked: any = { updateMany: jest.fn().mockResolvedValue({}) };
+
+      const svcWithFallback = new GoogleOAuthService(mockModel, mockLinked, {
+        get: (k: string) =>
+          k === 'GOOGLE_ENCRYPTION_KEY'
+            ? 'different_primary_key'
+            : k === 'JWT_SECRET'
+            ? 'legacy_jwt_secret'
+            : undefined,
+      } as any);
+      const res = await svcWithFallback.getValidAccessToken('507f1f77bcf86cd799439011');
+      expect(res.accessToken).toBe('access_tok_123');
+
+      const svcWrongKey = new GoogleOAuthService(mockModel, mockLinked, {
+        get: (k: string) => (k === 'GOOGLE_ENCRYPTION_KEY' ? 'completely_other_key' : undefined),
+      } as any);
+      await expect(svcWrongKey.getValidAccessToken('507f1f77bcf86cd799439011')).rejects.toThrow(
+        BadRequestException,
+      );
+      expect(saveFn).toHaveBeenCalled();
+    });
   });
 
   describe('Phase 1: Mapping Validation', () => {
