@@ -53,4 +53,12 @@ export class CreateLeadDto {
   @IsOptional()
   @IsString()
   meetingMode?: string;
+
+  @IsOptional()
+  @IsString()
+  website?: string;
+
+  @IsOptional()
+  @IsString()
+  priority?: string;
 }

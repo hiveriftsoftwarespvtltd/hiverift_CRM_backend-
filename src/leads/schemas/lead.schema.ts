@@ -224,6 +224,25 @@ export class Lead {
 
   @Prop({ type: Object })
   metaRawData?: Record<string, any>;
+
+  // Google Sheets Two-Way Sync Metadata (Additive, backward-compatible)
+  @Prop({ trim: true })
+  website?: string;
+
+  @Prop({ type: String, trim: true, default: 'medium' })
+  priority?: string;
+
+  @Prop({ default: false, index: true })
+  isArchived?: boolean;
+
+  @Prop({ type: Date })
+  archivedAt?: Date;
+
+  @Prop({ trim: true })
+  archivedReason?: string;
+
+  @Prop({ type: Number, default: 1 })
+  syncVersion?: number;
 }
 
 export const LeadSchema = SchemaFactory.createForClass(Lead);

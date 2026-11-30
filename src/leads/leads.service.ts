@@ -30,6 +30,8 @@ function sanitizePhone(phoneStr?: string): string {
 }
 
 import { NotificationsService } from '../notifications/notifications.service';
+import { GoogleSyncService } from '../google-sheets/services/google-sync.service';
+import { GoogleSyncWorkerService } from '../google-sheets/services/google-sync-worker.service';
 
 @Injectable()
 export class LeadsService {
@@ -42,7 +44,31 @@ export class LeadsService {
     private readonly notificationsService: NotificationsService,
     @Optional() private readonly leadRoundRobinService?: LeadRoundRobinService,
     @Optional() @InjectModel(WhatsappConversation.name) private conversationModel?: Model<WhatsappConversationDocument>,
+    @Optional() private readonly googleSyncService?: GoogleSyncService,
+    @Optional() private readonly googleSyncWorkerService?: GoogleSyncWorkerService,
   ) { }
+
+  private enqueueSheetsSync(
+    lead: any,
+    operation: 'create' | 'update' | 'archive',
+    changedFields: Record<string, any> = {},
+    user?: any,
+  ): void {
+    if (!this.googleSyncService || !lead) return;
+    setImmediate(async () => {
+      try {
+        const events = await this.googleSyncService!.enqueueCrmLeadChange(lead, operation, changedFields, {
+          userId: user?._id ? String(user._id) : undefined,
+          userName: user?.name || user?.email,
+        });
+        if (events?.length && this.googleSyncWorkerService) {
+          this.googleSyncWorkerService.triggerImmediate();
+        }
+      } catch {
+        // Non-blocking: Google Sheets outbox errors must never affect CRM Lead APIs
+      }
+    });
+  }
 
   /**
    * Ensure newly created/imported CRM leads appear in WhatsApp Inbox automatically.
@@ -266,6 +292,7 @@ export class LeadsService {
 
     const savedLead = await newLead.save();
     await this.syncLeadsToWhatsappInbox([savedLead]);
+    this.enqueueSheetsSync(savedLead, 'create');
 
     // Trigger realtime notification to assigned rep & admin / management team
     try {
@@ -354,6 +381,7 @@ export class LeadsService {
     const lead = new this.leadModel(payload);
     const saved = await lead.save();
     await this.syncLeadsToWhatsappInbox([saved]);
+    this.enqueueSheetsSync(saved, 'create', payload, user);
     return saved;
   }
 
@@ -568,13 +596,18 @@ export class LeadsService {
       payload.$unset = { ...(payload.$unset || {}), assignedTo: '' };
     }
 
-    const lead = await this.leadModel.findByIdAndUpdate(id, payload, { new: true });
+    const lead = await this.leadModel.findByIdAndUpdate(
+      id,
+      { ...payload, $inc: { syncVersion: 1 } },
+      { new: true },
+    );
     if (!lead) throw new NotFoundException('Lead not found');
 
     if (lead.status === LeadStatus.WON) {
       await this.autoCreateClientFromWonLead(lead, userId);
     }
 
+    this.enqueueSheetsSync(lead, 'update', payload, user);
     return lead;
   }
 
@@ -613,6 +646,7 @@ export class LeadsService {
       await this.autoCreateClientFromWonLead(lead, userId);
     }
 
+    this.enqueueSheetsSync(lead, 'update', { status }, userId ? { _id: userId } : undefined);
     return this.findOne(id);
   }
 
@@ -629,6 +663,7 @@ export class LeadsService {
         createdAt: new Date(),
       } as any);
       await lead.save();
+    this.enqueueSheetsSync(lead, 'update', { assignedTo }, userId ? { _id: userId } : undefined);
       return this.findOne(id);
     }
 
@@ -650,6 +685,7 @@ export class LeadsService {
     } as any);
 
     await lead.save();
+    this.enqueueSheetsSync(lead, 'update', { assignedTo }, userId ? { _id: userId } : undefined);
 
     try {
       await this.notificationsService.create({
@@ -681,6 +717,7 @@ export class LeadsService {
       lead.nextFollowup = new Date(createFollowupDto.date);
     }
     await lead.save();
+    this.enqueueSheetsSync(lead, 'update', { nextFollowup: lead.nextFollowup }, userId ? { _id: userId } : undefined);
     return this.findOne(id);
   }
 
@@ -696,6 +733,7 @@ export class LeadsService {
     } as any);
 
     await lead.save();
+    this.enqueueSheetsSync(lead, 'update', { notes: text }, userId ? { _id: userId } : undefined);
     return this.findOne(id);
   }
 
@@ -855,6 +893,9 @@ export class LeadsService {
     }
 
     await this.syncLeadsToWhatsappInbox(createdLeads);
+    for (const saved of createdLeads) {
+      this.enqueueSheetsSync(saved, 'create', {}, user);
+    }
 
     return { importedCount: createdLeads.length, skippedCount, data: createdLeads };
   }
@@ -951,6 +992,7 @@ export class LeadsService {
     }
 
     const updated = await lead.save();
+    this.enqueueSheetsSync(updated, 'update', { nextFollowup: updated.nextFollowup, status: updated.status, notes: body.note }, user);
 
     // 5. Send Real-Time Notifications to Super Admin & Admins
     try {

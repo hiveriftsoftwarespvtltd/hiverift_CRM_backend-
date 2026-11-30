@@ -11,6 +11,7 @@ import { Payment, PaymentSchema } from '../payments/schemas/payment.schema';
 import { User, UserSchema } from '../users/schemas/user.schema';
 import { WhatsappConversation, WhatsappConversationSchema } from '../whatsapp-campaigns/schemas/whatsapp-conversation.schema';
 import { NotificationsModule } from '../notifications/notifications.module';
+import { GoogleSheetsModule } from '../google-sheets/google-sheets.module';
 
 @Module({
   imports: [
@@ -24,6 +25,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
       { name: WhatsappConversation.name, schema: WhatsappConversationSchema },
     ]),
     NotificationsModule,
+    GoogleSheetsModule,
   ],
   controllers: [LeadsController],
   providers: [LeadsService, LeadRoundRobinService],
