@@ -143,7 +143,7 @@ export class MarketingService {
             },
           },
         },
-        { $sort: { _id: 1 } },
+        { $sort: { _id: -1 } },
         { $limit: 90 },
       ]),
       this.trackingModel

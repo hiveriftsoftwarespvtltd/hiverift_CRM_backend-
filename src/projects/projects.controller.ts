@@ -38,14 +38,14 @@ export class ProjectsController {
   }
 
   @Put(':id')
-  @Roles('admin', 'management', 'sales', 'development', 'digital_marketing')
+  @Roles('admin', 'management', 'sales', 'development', 'digital_marketing', 'marketing')
   async update(@Param('id') id: string, @Body() dto: any) {
     const project = await this.projectsService.update(id, dto);
     return { message: 'Project updated', data: project };
   }
 
   @Put(':id/status')
-  @Roles('admin', 'management', 'development', 'digital_marketing', 'sales')
+  @Roles('admin', 'management', 'development', 'digital_marketing', 'marketing', 'sales')
   async updateStatus(@Param('id') id: string, @Body() body: { status: ProjectStatus }) {
     const project = await this.projectsService.updateStatus(id, body.status);
     return { message: 'Project status updated', data: project };

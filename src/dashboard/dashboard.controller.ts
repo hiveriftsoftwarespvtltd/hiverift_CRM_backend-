@@ -31,7 +31,7 @@ export class DashboardController {
   @Get('tech')
   @Header('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate')
   @Header('Pragma', 'no-cache')
-  @Roles('admin', 'management', 'development', 'digital_marketing')
+  @Roles('admin', 'management', 'development', 'digital_marketing', 'marketing')
   async getTechDashboard(@CurrentUser() user: any) {
     const data = await this.dashboardService.getTechDashboard(user._id.toString());
     return { message: 'Tech dashboard', data };

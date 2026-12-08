@@ -14,6 +14,7 @@ import { MetaController } from '../meta/meta.controller';
 import { LeadStatus, LeadSource } from '../leads/schemas/lead.schema';
 import { LeadsService } from '../leads/leads.service';
 import { MarketingController } from './marketing.controller';
+import { MarketingLeadTrackingAccessGuard } from './guards/marketing-access.guard';
 import { MarketingService } from './marketing.service';
 import { MarketingSyncService } from './services/marketing-sync.service';
 import { MarketingSearchQueryDto } from './dto/marketing-query.dto';
@@ -188,8 +189,33 @@ describe('Marketing Lead Tracking Module', () => {
     it('allows marketing & management on MarketingController but excludes sales role', () => {
       const controllerRoles = getRoles(MarketingController) || [];
       expect(controllerRoles).toContain('marketing');
+      expect(controllerRoles).toContain('digital_marketing');
       expect(controllerRoles).toContain('admin');
       expect(controllerRoles).not.toContain('sales');
+    });
+
+    it('restricts Marketing Lead Tracking API to Marketing and Lead Tracking department or admins', () => {
+      const guard = new MarketingLeadTrackingAccessGuard();
+      const makeCtx = (user: any) =>
+        ({
+          switchToHttp: () => ({ getRequest: () => ({ user }) }),
+        }) as any;
+
+      expect(guard.canActivate(makeCtx({ role: 'admin', department: 'Management' }))).toBe(true);
+      expect(
+        guard.canActivate(makeCtx({ role: 'marketing', department: 'Marketing and Lead Tracking' })),
+      ).toBe(true);
+      expect(
+        guard.canActivate(
+          makeCtx({ role: 'digital_marketing', department: 'Marketing and Lead Tracking' }),
+        ),
+      ).toBe(true);
+      expect(() =>
+        guard.canActivate(makeCtx({ role: 'marketing', department: 'Marketing' })),
+      ).toThrow(ForbiddenException);
+      expect(() =>
+        guard.canActivate(makeCtx({ role: 'digital_marketing', department: 'Digital Marketing' })),
+      ).toThrow(ForbiddenException);
     });
   });
 

@@ -14,6 +14,7 @@ import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { MarketingLeadTrackingAccessGuard } from './guards/marketing-access.guard';
 import { MarketingService } from './marketing.service';
 import { MarketingSyncWorkerService } from './services/marketing-sync-worker.service';
 import {
@@ -22,8 +23,8 @@ import {
 } from './dto/marketing-query.dto';
 
 @Controller('marketing')
-@UseGuards(JwtAuthGuard, RolesGuard)
-@Roles('marketing', 'admin', 'management', 'super_admin', 'superadmin')
+@UseGuards(JwtAuthGuard, RolesGuard, MarketingLeadTrackingAccessGuard)
+@Roles('marketing', 'digital_marketing', 'admin', 'management', 'super_admin', 'superadmin')
 export class MarketingController {
   // Lightweight per-user search rate limiter (60 searches / 60s)
   private readonly searchBuckets = new Map<string, { count: number; resetAt: number }>();
