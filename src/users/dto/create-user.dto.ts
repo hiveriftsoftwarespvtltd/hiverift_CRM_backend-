@@ -48,4 +48,8 @@ export class CreateUserDto {
 
   @IsOptional()
   skills?: string[];
+
+  @IsOptional()
+  @IsBoolean()
+  canExportMarketingReports?: boolean;
 }

@@ -7,6 +7,7 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 
 @Controller('payments')
 @UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('admin', 'management', 'sales', 'sub_admin')
 export class PaymentsController {
   constructor(private readonly paymentsService: PaymentsService) {}
 

@@ -61,4 +61,52 @@ export class CreateLeadDto {
   @IsOptional()
   @IsString()
   priority?: string;
+
+  @IsOptional()
+  @IsString()
+  platform?: string;
+
+  @IsOptional()
+  @IsString()
+  campaignId?: string;
+
+  @IsOptional()
+  @IsString()
+  campaignName?: string;
+
+  @IsOptional()
+  @IsString()
+  adSetId?: string;
+
+  @IsOptional()
+  @IsString()
+  adSetName?: string;
+
+  @IsOptional()
+  @IsString()
+  adId?: string;
+
+  @IsOptional()
+  @IsString()
+  adName?: string;
+
+  @IsOptional()
+  @IsString()
+  utmSource?: string;
+
+  @IsOptional()
+  @IsString()
+  utmMedium?: string;
+
+  @IsOptional()
+  @IsString()
+  utmCampaign?: string;
+
+  @IsOptional()
+  @IsString()
+  utmContent?: string;
+
+  @IsOptional()
+  @IsString()
+  utmTerm?: string;
 }

@@ -10,6 +10,7 @@ import { LeadRoundRobinService, RoundRobinAssignee } from '../leads/lead-round-r
 import { MetaService } from './meta.service';
 import { MetaWebhookPayload, MappedMetaLeadData, MetaLeadGraphResponse } from './interfaces/meta.interface';
 import { WhatsappInboxService } from '../whatsapp-campaigns/services/whatsapp-inbox.service';
+import { MarketingSyncService } from '../marketing/services/marketing-sync.service';
 
 function sanitizePhone(phoneStr?: string): string {
   if (!phoneStr) return '';
@@ -35,6 +36,7 @@ export class MetaWebhookService {
     private readonly notificationsService: NotificationsService,
     @Optional() private readonly leadRoundRobinService?: LeadRoundRobinService,
     @Optional() @Inject(forwardRef(() => WhatsappInboxService)) private readonly whatsappInboxService?: WhatsappInboxService,
+    @Optional() private readonly marketingSyncService?: MarketingSyncService,
   ) {}
 
   private async resolveAutoAssignee(): Promise<RoundRobinAssignee | null> {
@@ -541,6 +543,7 @@ export class MetaWebhookService {
       requirement: mapped.requirement || `Submitted Facebook Lead Form (${mapped.formName || mapped.formId || 'Instant Form'})`,
       source: LeadSource.META,
       status: assignee ? LeadStatus.ASSIGNED : LeadStatus.NEW,
+      statusUpdatedAt: new Date(),
       metaLeadId: leadgenId,
       platform: mapped.platform || 'META_LEAD_AD',
       campaignId: mapped.campaignId,
@@ -560,6 +563,7 @@ export class MetaWebhookService {
     let savedLead: LeadDocument;
     try {
       savedLead = await newLead.save();
+      this.marketingSyncService?.enqueueSync(savedLead);
       this.logger.log(
         `Created new CRM Lead from Facebook Lead Ad: ${savedLead.leadId} (${savedLead.name})${assignee ? ` -> Assigned to ${assignee.name}` : ''}`,
       );

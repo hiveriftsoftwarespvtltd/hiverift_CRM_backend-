@@ -12,10 +12,13 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
+import { RolesGuard } from '../common/guards/roles.guard';
+import { Roles } from '../common/decorators/roles.decorator';
 import { WhatsappInboxService } from './services/whatsapp-inbox.service';
 
 @Controller('whatsapp-campaigns/inbox')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('super_admin', 'superadmin', 'admin', 'management', 'sales', 'sub_admin')
 export class WhatsappInboxController {
   constructor(private readonly whatsappInboxService: WhatsappInboxService) {}
 

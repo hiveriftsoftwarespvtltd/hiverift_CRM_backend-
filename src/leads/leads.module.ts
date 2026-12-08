@@ -12,6 +12,7 @@ import { User, UserSchema } from '../users/schemas/user.schema';
 import { WhatsappConversation, WhatsappConversationSchema } from '../whatsapp-campaigns/schemas/whatsapp-conversation.schema';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { GoogleSheetsModule } from '../google-sheets/google-sheets.module';
+import { MarketingModule } from '../marketing/marketing.module';
 
 @Module({
   imports: [
@@ -26,6 +27,7 @@ import { GoogleSheetsModule } from '../google-sheets/google-sheets.module';
     ]),
     NotificationsModule,
     GoogleSheetsModule,
+    MarketingModule,
   ],
   controllers: [LeadsController],
   providers: [LeadsService, LeadRoundRobinService],

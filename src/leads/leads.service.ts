@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException, ForbiddenException, BadRequestException, ConflictException, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
+import * as crypto from 'crypto';
 import { Lead, LeadDocument, LeadStatus, LeadSource } from './schemas/lead.schema';
 import { Client, ClientDocument } from '../clients/schemas/client.schema';
 import { Quotation, QuotationDocument } from '../quotations/schemas/quotation.schema';
@@ -32,6 +33,7 @@ function sanitizePhone(phoneStr?: string): string {
 import { NotificationsService } from '../notifications/notifications.service';
 import { GoogleSyncService } from '../google-sheets/services/google-sync.service';
 import { GoogleSyncWorkerService } from '../google-sheets/services/google-sync-worker.service';
+import { MarketingSyncService } from '../marketing/services/marketing-sync.service';
 
 @Injectable()
 export class LeadsService {
@@ -46,7 +48,13 @@ export class LeadsService {
     @Optional() @InjectModel(WhatsappConversation.name) private conversationModel?: Model<WhatsappConversationDocument>,
     @Optional() private readonly googleSyncService?: GoogleSyncService,
     @Optional() private readonly googleSyncWorkerService?: GoogleSyncWorkerService,
+    @Optional() private readonly marketingSyncService?: MarketingSyncService,
   ) { }
+
+  private enqueueMarketingSync(lead: any): void {
+    if (!this.marketingSyncService || !lead) return;
+    this.marketingSyncService.enqueueSync(lead);
+  }
 
   private enqueueSheetsSync(
     lead: any,
@@ -259,7 +267,25 @@ export class LeadsService {
     const city = body.city || body.location || '';
     const validSources = Object.values(LeadSource) as string[];
     const rawSource = String(body.source || 'website').toLowerCase();
-    const source = validSources.includes(rawSource) ? rawSource : LeadSource.WEBSITE;
+    const utmSource = body.utm_source || body.utmSource || undefined;
+    const utmMedium = body.utm_medium || body.utmMedium || undefined;
+    const utmCampaign = body.utm_campaign || body.utmCampaign || undefined;
+    const utmContent = body.utm_content || body.utmContent || undefined;
+    const utmTerm = body.utm_term || body.utmTerm || undefined;
+
+    let source: string = validSources.includes(rawSource) ? rawSource : LeadSource.WEBSITE;
+    const utmLower = String(utmSource || '').toLowerCase();
+    if (!body.source && utmLower) {
+      if (utmLower.includes('instagram') || utmLower === 'ig' || utmLower.includes('facebook') || utmLower.includes('meta') || utmLower === 'fb') {
+        source = LeadSource.META;
+      } else if (utmLower.includes('google') || utmLower.includes('adwords') || utmLower.includes('gads')) {
+        source = LeadSource.GOOGLE;
+      }
+    }
+
+    const platform =
+      body.platform ||
+      (utmSource ? String(utmSource).trim() : source === LeadSource.WEBSITE ? 'website_form' : source);
 
     // Auto-generate leadId
     const leadId = await this.generateLeadId();
@@ -275,8 +301,21 @@ export class LeadsService {
       requirement,
       city,
       source,
+      platform,
+      campaignId: body.campaignId || body.campaign_id || undefined,
+      campaignName: body.campaignName || body.campaign_name || utmCampaign || undefined,
+      adSetId: body.adSetId || body.adset_id || body.adGroupId || body.adgroup_id || undefined,
+      adSetName: body.adSetName || body.adset_name || undefined,
+      adId: body.adId || body.ad_id || undefined,
+      adName: body.adName || body.ad_name || utmContent || undefined,
+      utmSource: utmSource ? String(utmSource).trim() : undefined,
+      utmMedium: utmMedium ? String(utmMedium).trim() : undefined,
+      utmCampaign: utmCampaign ? String(utmCampaign).trim() : undefined,
+      utmContent: utmContent ? String(utmContent).trim() : undefined,
+      utmTerm: utmTerm ? String(utmTerm).trim() : undefined,
       meetingMode: body.meetingMode || body.meeting_mode || '',
       status: assignee ? LeadStatus.ASSIGNED : LeadStatus.NEW,
+      statusUpdatedAt: new Date(),
       assignedTo: assignee ? assignee._id : undefined,
       createdBy: undefined,
       notes: assignee
@@ -293,6 +332,7 @@ export class LeadsService {
     const savedLead = await newLead.save();
     await this.syncLeadsToWhatsappInbox([savedLead]);
     this.enqueueSheetsSync(savedLead, 'create');
+    this.enqueueMarketingSync(savedLead);
 
     // Trigger realtime notification to assigned rep & admin / management team
     try {
@@ -319,6 +359,179 @@ export class LeadsService {
     }
 
     return savedLead;
+  }
+
+  /**
+   * Additive Google Ads Lead Form Extension Webhook handler.
+   * Authenticates via timing-safe comparison against process.env.GOOGLE_ADS_WEBHOOK_KEY.
+   */
+  async ingestGoogleAdsWebhook(payload: any): Promise<{ lead: LeadDocument; duplicate: boolean }> {
+    const expectedKey = process.env.GOOGLE_ADS_WEBHOOK_KEY;
+    if (!expectedKey) {
+      throw new ForbiddenException('Google Ads webhook key is not configured on the server');
+    }
+
+    const providedKey = String(payload?.google_key || '');
+    const expectedBuf = Buffer.from(expectedKey, 'utf8');
+    const providedBuf = Buffer.from(providedKey, 'utf8');
+    if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
+      throw new ForbiddenException('Invalid Google Ads webhook key');
+    }
+
+    const googleLeadId = payload?.lead_id ? String(payload.lead_id).trim() : '';
+    if (googleLeadId) {
+      const existingByGoogleId = await this.leadModel.findOne({ googleLeadId });
+      if (existingByGoogleId) {
+        return { lead: existingByGoogleId, duplicate: true };
+      }
+    }
+
+    let name = '';
+    let phone = '';
+    let email: string | undefined;
+    let company = '';
+    let city = '';
+    const extraFields: string[] = [];
+
+    const columns = Array.isArray(payload?.user_column_data) ? payload.user_column_data : [];
+    for (const col of columns) {
+      const colId = String(col?.column_id || col?.column_name || '').toUpperCase();
+      const val = col?.string_value ? String(col.string_value).trim() : '';
+      if (!val) continue;
+
+      if (colId.includes('FULL_NAME') || colId === 'NAME') {
+        name = val;
+      } else if (colId.includes('FIRST_NAME') && !name) {
+        name = val;
+      } else if (colId.includes('LAST_NAME')) {
+        name = name ? `${name} ${val}`.trim() : val;
+      } else if (colId.includes('PHONE')) {
+        phone = val;
+      } else if (colId.includes('EMAIL')) {
+        email = val.toLowerCase().trim();
+      } else if (colId.includes('COMPANY')) {
+        company = val;
+      } else if (colId.includes('CITY')) {
+        city = val;
+      } else {
+        extraFields.push(`${col?.column_name || col?.column_id}: ${val}`);
+      }
+    }
+
+    const cleanPhone = sanitizePhone(phone);
+    const finalPhone = cleanPhone && cleanPhone.length === 10 ? cleanPhone : phone ? String(phone).slice(-10) : '0000000000';
+
+    // Secondary deduplication on phone / email (enriches missing Google campaign metadata)
+    const dupConditions: any[] = [];
+    if (cleanPhone && cleanPhone.length === 10) {
+      const phoneRegex = new RegExp(cleanPhone);
+      dupConditions.push({ phone: { $regex: phoneRegex } }, { whatsapp: { $regex: phoneRegex } });
+    }
+    if (email) {
+      dupConditions.push({ email: new RegExp(`^${email.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&')}$`, 'i') });
+    }
+
+    if (dupConditions.length > 0) {
+      const existingLead = await this.leadModel.findOne({ $or: dupConditions });
+      if (existingLead) {
+        let updated = false;
+        if (googleLeadId && !existingLead.googleLeadId) {
+          existingLead.googleLeadId = googleLeadId;
+          updated = true;
+        }
+        if (payload?.campaign_id && !existingLead.campaignId) {
+          existingLead.campaignId = String(payload.campaign_id);
+          updated = true;
+        }
+        if (payload?.adgroup_id && !existingLead.adSetId) {
+          existingLead.adSetId = String(payload.adgroup_id);
+          updated = true;
+        }
+        if (payload?.creative_id && !existingLead.adId) {
+          existingLead.adId = String(payload.creative_id);
+          updated = true;
+        }
+        if (payload?.form_id && !existingLead.formId) {
+          existingLead.formId = String(payload.form_id);
+          updated = true;
+        }
+        if (updated) {
+          await existingLead.save();
+        }
+        return { lead: existingLead, duplicate: true };
+      }
+    }
+
+    const leadId = await this.generateLeadId();
+    const assignee = this.leadRoundRobinService ? await this.leadRoundRobinService.getNextAssignee() : null;
+
+    const newLead = new this.leadModel({
+      leadId,
+      name: name || 'Google Ads Lead',
+      phone: finalPhone,
+      whatsapp: finalPhone,
+      email,
+      company,
+      city,
+      requirement:
+        extraFields.length > 0
+          ? extraFields.join(' | ')
+          : `Submitted Google Ads Lead Form (${payload?.form_id || 'Lead Form'})`,
+      source: LeadSource.GOOGLE,
+      platform: 'google_ads',
+      googleLeadId: googleLeadId || undefined,
+      campaignId: payload?.campaign_id ? String(payload.campaign_id) : undefined,
+      campaignName: payload?.campaign_name ? String(payload.campaign_name) : undefined,
+      adSetId: payload?.adgroup_id ? String(payload.adgroup_id) : undefined,
+      adSetName: payload?.adgroup_name ? String(payload.adgroup_name) : undefined,
+      adId: payload?.creative_id ? String(payload.creative_id) : undefined,
+      adName: payload?.creative_name ? String(payload.creative_name) : undefined,
+      formId: payload?.form_id ? String(payload.form_id) : undefined,
+      utmSource: payload?.utm_source || 'google',
+      utmMedium: payload?.utm_medium || 'cpc',
+      utmCampaign: payload?.campaign_name || payload?.utm_campaign || undefined,
+      status: assignee ? LeadStatus.ASSIGNED : LeadStatus.NEW,
+      statusUpdatedAt: new Date(),
+      assignedTo: assignee ? assignee._id : undefined,
+      notes: assignee
+        ? [
+            {
+              _id: new Types.ObjectId(),
+              text: `Google Ads Lead auto-assigned to ${assignee.name} via Round Robin`,
+              createdAt: new Date(),
+            },
+          ]
+        : [],
+    });
+
+    const savedLead = await newLead.save();
+    await this.syncLeadsToWhatsappInbox([savedLead]);
+    this.enqueueSheetsSync(savedLead, 'create');
+    this.enqueueMarketingSync(savedLead);
+
+    try {
+      if (assignee) {
+        await this.notificationsService.create({
+          userId: assignee._id.toString(),
+          title: `🔍 New Google Ads Lead: ${savedLead.name}`,
+          message: `A new Google Ads lead (${finalPhone}) was auto-assigned to you.`,
+          type: 'lead_assigned',
+        });
+      }
+      const admins = await this.userModel.find({ role: { $in: ['admin', 'management'] } }, { _id: 1 }).lean();
+      for (const admin of admins) {
+        await this.notificationsService.create({
+          userId: admin._id.toString(),
+          title: `🔍 New Google Ads Lead: ${savedLead.name}`,
+          message: `Lead ${savedLead.leadId} captured from Google Ads${assignee ? ` -> Assigned to ${assignee.name}` : ''}.`,
+          type: 'lead_assigned',
+        });
+      }
+    } catch {
+      // Ignore notification error
+    }
+
+    return { lead: savedLead, duplicate: false };
   }
 
   async create(createLeadDto: CreateLeadDto, userId: string, user?: any): Promise<LeadDocument> {
@@ -376,12 +589,14 @@ export class LeadsService {
 
     // Newly created / generated lead always starts in pipeline, never converted to client on generation
     payload.isConverted = false;
+    payload.statusUpdatedAt = new Date();
     delete payload.clientRef;
 
     const lead = new this.leadModel(payload);
     const saved = await lead.save();
     await this.syncLeadsToWhatsappInbox([saved]);
     this.enqueueSheetsSync(saved, 'create', payload, user);
+    this.enqueueMarketingSync(saved);
     return saved;
   }
 
@@ -596,6 +811,10 @@ export class LeadsService {
       payload.$unset = { ...(payload.$unset || {}), assignedTo: '' };
     }
 
+    if (payload.status && payload.status !== existing.status) {
+      payload.statusUpdatedAt = new Date();
+    }
+
     const lead = await this.leadModel.findByIdAndUpdate(
       id,
       { ...payload, $inc: { syncVersion: 1 } },
@@ -608,6 +827,7 @@ export class LeadsService {
     }
 
     this.enqueueSheetsSync(lead, 'update', payload, user);
+    this.enqueueMarketingSync(lead);
     return lead;
   }
 
@@ -617,6 +837,9 @@ export class LeadsService {
 
     const oldStatus = lead.status;
     lead.status = status;
+    if (oldStatus !== status) {
+      lead.statusUpdatedAt = new Date();
+    }
     if (lostReason !== undefined) {
       lead.lostReason = lostReason;
     }
@@ -647,6 +870,7 @@ export class LeadsService {
     }
 
     this.enqueueSheetsSync(lead, 'update', { status }, userId ? { _id: userId } : undefined);
+    this.enqueueMarketingSync(lead);
     return this.findOne(id);
   }
 
@@ -664,6 +888,7 @@ export class LeadsService {
       } as any);
       await lead.save();
     this.enqueueSheetsSync(lead, 'update', { assignedTo }, userId ? { _id: userId } : undefined);
+    this.enqueueMarketingSync(lead);
       return this.findOne(id);
     }
 
@@ -675,6 +900,7 @@ export class LeadsService {
     lead.assignedTo = new Types.ObjectId(assignedTo);
     if (lead.status === LeadStatus.NEW) {
       lead.status = LeadStatus.ASSIGNED;
+      lead.statusUpdatedAt = new Date();
     }
 
     lead.notes.push({
@@ -686,6 +912,7 @@ export class LeadsService {
 
     await lead.save();
     this.enqueueSheetsSync(lead, 'update', { assignedTo }, userId ? { _id: userId } : undefined);
+    this.enqueueMarketingSync(lead);
 
     try {
       await this.notificationsService.create({
@@ -740,6 +967,7 @@ export class LeadsService {
   async remove(id: string): Promise<void> {
     const result = await this.leadModel.findByIdAndDelete(id);
     if (!result) throw new NotFoundException('Lead not found');
+    this.marketingSyncService?.enqueueDelete([result._id]);
   }
 
   async delete(id: string): Promise<void> {
@@ -875,7 +1103,15 @@ export class LeadsService {
         city,
         requirement,
         source,
+        platform: raw.platform ? String(raw.platform).trim() : undefined,
+        campaignId: raw.campaignId ? String(raw.campaignId).trim() : undefined,
+        campaignName: raw.campaignName ? String(raw.campaignName).trim() : undefined,
+        adSetId: raw.adSetId ? String(raw.adSetId).trim() : undefined,
+        adSetName: raw.adSetName ? String(raw.adSetName).trim() : undefined,
+        adId: raw.adId ? String(raw.adId).trim() : undefined,
+        adName: raw.adName ? String(raw.adName).trim() : undefined,
         status,
+        statusUpdatedAt: new Date(),
         estimatedValue,
         assignedTo,
         createdBy: creatorId,
@@ -895,6 +1131,7 @@ export class LeadsService {
     await this.syncLeadsToWhatsappInbox(createdLeads);
     for (const saved of createdLeads) {
       this.enqueueSheetsSync(saved, 'create', {}, user);
+      this.enqueueMarketingSync(saved);
     }
 
     return { importedCount: createdLeads.length, skippedCount, data: createdLeads };
@@ -985,6 +1222,9 @@ export class LeadsService {
 
     // 4. Update status if provided
     if (body.status && Object.values(LeadStatus).includes(body.status as LeadStatus)) {
+      if (lead.status !== body.status) {
+        lead.statusUpdatedAt = new Date();
+      }
       lead.status = body.status;
       if (body.status === LeadStatus.WON && !lead.isConverted) {
         await this.autoCreateClientFromWonLead(lead, user._id?.toString() || '');
@@ -993,6 +1233,7 @@ export class LeadsService {
 
     const updated = await lead.save();
     this.enqueueSheetsSync(updated, 'update', { nextFollowup: updated.nextFollowup, status: updated.status, notes: body.note }, user);
+    this.enqueueMarketingSync(updated);
 
     // 5. Send Real-Time Notifications to Super Admin & Admins
     try {
@@ -1021,6 +1262,7 @@ export class LeadsService {
   async bulkDelete(ids: string[]): Promise<{ count: number }> {
     if (!ids || !ids.length) return { count: 0 };
     const res = await this.leadModel.deleteMany({ _id: { $in: ids } });
+    this.marketingSyncService?.enqueueDelete(ids);
     return { count: res.deletedCount || 0 };
   }
 }

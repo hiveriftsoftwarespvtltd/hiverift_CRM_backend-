@@ -19,12 +19,14 @@ export class UsersController {
   }
 
   @Get()
+  @Roles('admin', 'management', 'hr', 'sales', 'development', 'digital_marketing', 'tech', 'employee', 'staff', 'sub_admin')
   async findAll(@Query() query: any) {
     const result = await this.usersService.findAll(query);
     return { message: 'Users fetched successfully', data: result };
   }
 
   @Get(':id')
+  @Roles('admin', 'management', 'hr', 'sales', 'development', 'digital_marketing', 'tech', 'employee', 'staff', 'sub_admin')
   async findOne(@Param('id') id: string) {
     const user = await this.usersService.findOne(id);
     return { message: 'User fetched successfully', data: user };

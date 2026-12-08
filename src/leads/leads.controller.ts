@@ -31,6 +31,21 @@ export class LeadsController {
     };
   }
 
+  @Post('google-ads/webhook')
+  @Public()
+  async ingestGoogleAdsLead(@Body() body: any) {
+    const result = await this.leadsService.ingestGoogleAdsWebhook(body);
+    return {
+      success: true,
+      message: result.duplicate ? 'Duplicate Google Ads lead ignored' : 'Google Ads lead ingested successfully',
+      data: {
+        leadId: result.lead.leadId,
+        id: result.lead._id,
+        duplicate: result.duplicate,
+      },
+    };
+  }
+
   @Post()
   @Roles('admin', 'management', 'sales')
   async create(@Body() createLeadDto: CreateLeadDto, @CurrentUser() user: any) {
@@ -46,24 +61,28 @@ export class LeadsController {
   }
 
   @Get()
+  @Roles('admin', 'management', 'sales', 'sub_admin')
   async findAll(@Query() query: any, @CurrentUser() user: any) {
     const result = await this.leadsService.findAll(query, user);
     return { message: 'Leads fetched successfully', data: result };
   }
 
   @Get('stats')
+  @Roles('admin', 'management', 'sales', 'sub_admin')
   async getStats(@CurrentUser() user: any) {
     const stats = await this.leadsService.getStats(user);
     return { message: 'Lead stats', data: stats };
   }
 
   @Get('today-followups')
+  @Roles('admin', 'management', 'sales', 'sub_admin')
   async getTodayFollowups(@CurrentUser() user: any) {
     const followups = await this.leadsService.getTodayFollowups(user);
     return { message: 'Today follow-ups', data: followups };
   }
 
   @Get('upcoming-reminders')
+  @Roles('admin', 'management', 'sales', 'sub_admin')
   async getUpcomingReminders(@CurrentUser() user: any) {
     const reminders = await this.leadsService.getUpcomingReminders(user);
     return { message: 'Upcoming due reminders', data: reminders };
@@ -81,6 +100,7 @@ export class LeadsController {
   }
 
   @Get(':id')
+  @Roles('admin', 'management', 'sales', 'sub_admin')
   async findOne(@Param('id') id: string) {
     const lead = await this.leadsService.findOne(id);
     return { message: 'Lead fetched', data: lead };
@@ -119,6 +139,7 @@ export class LeadsController {
   }
 
   @Post(':id/notes')
+  @Roles('admin', 'management', 'sales', 'sub_admin')
   async addNote(@Param('id') id: string, @Body() body: { text: string }, @CurrentUser() user: any) {
     const lead = await this.leadsService.addNote(id, body.text, user._id.toString());
     return { message: 'Note added', data: lead };

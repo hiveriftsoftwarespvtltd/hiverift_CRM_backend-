@@ -2,11 +2,13 @@ import { Controller, Get, Post, Body, Put, Param, Delete, Query, UseGuards } fro
 import { QuotationsService } from './quotations.service';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
+import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Public } from '../common/decorators/public.decorator';
 
 @Controller('quotations')
 @UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('admin', 'management', 'sales', 'sub_admin')
 export class QuotationsController {
   constructor(private readonly quotationsService: QuotationsService) {}
 

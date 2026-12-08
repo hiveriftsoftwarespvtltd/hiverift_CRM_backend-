@@ -8,6 +8,7 @@ import { User, UserSchema } from '../users/schemas/user.schema';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { LeadsModule } from '../leads/leads.module';
 import { WhatsappCampaignsModule } from '../whatsapp-campaigns/whatsapp-campaigns.module';
+import { MarketingModule } from '../marketing/marketing.module';
 
 @Module({
   imports: [
@@ -17,6 +18,7 @@ import { WhatsappCampaignsModule } from '../whatsapp-campaigns/whatsapp-campaign
     ]),
     NotificationsModule,
     LeadsModule,
+    MarketingModule,
     forwardRef(() => WhatsappCampaignsModule),
   ],
   controllers: [MetaController],

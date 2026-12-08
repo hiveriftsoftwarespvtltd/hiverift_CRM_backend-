@@ -243,6 +243,31 @@ export class Lead {
 
   @Prop({ type: Number, default: 1 })
   syncVersion?: number;
+
+  // Additive Marketing Lead Tracking & Campaign Attribution Fields
+  @Prop({ unique: true, sparse: true, trim: true })
+  marketingReference?: string;
+
+  @Prop({ type: Date })
+  statusUpdatedAt?: Date;
+
+  @Prop({ unique: true, sparse: true, trim: true, index: true })
+  googleLeadId?: string;
+
+  @Prop({ trim: true })
+  utmSource?: string;
+
+  @Prop({ trim: true })
+  utmMedium?: string;
+
+  @Prop({ trim: true })
+  utmCampaign?: string;
+
+  @Prop({ trim: true })
+  utmContent?: string;
+
+  @Prop({ trim: true })
+  utmTerm?: string;
 }
 
 export const LeadSchema = SchemaFactory.createForClass(Lead);

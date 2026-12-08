@@ -8,6 +8,7 @@ export enum UserRole {
   ADMIN = 'admin',
   MANAGEMENT = 'management',
   SALES = 'sales',
+  MARKETING = 'marketing',
   DIGITAL_MARKETING = 'digital_marketing',
   DEVELOPMENT = 'development',
   HR = 'hr',
@@ -66,6 +67,9 @@ export class User {
 
   @Prop({ type: String, select: false })
   refreshToken: string;
+
+  @Prop({ default: false })
+  canExportMarketingReports: boolean;
 }
 
 export const UserSchema = SchemaFactory.createForClass(User);

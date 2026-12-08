@@ -41,6 +41,7 @@ import { ReconciliationModule } from './reconciliation/reconciliation.module';
 import { ExecutiveModule } from './executive/executive.module';
 import { WhatsappCampaignsModule } from './whatsapp-campaigns/whatsapp-campaigns.module';
 import { GoogleSheetsModule } from './google-sheets/google-sheets.module';
+import { MarketingModule } from './marketing/marketing.module';
 
 @Module({
   imports: [
@@ -106,6 +107,7 @@ import { GoogleSheetsModule } from './google-sheets/google-sheets.module';
     ExecutiveModule,
     WhatsappCampaignsModule,
     GoogleSheetsModule,
+    MarketingModule,
   ],
 })
 export class AppModule {}

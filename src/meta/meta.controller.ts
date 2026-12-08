@@ -122,7 +122,8 @@ export class MetaController {
    * CRM Agent Reply Endpoint sending text/media message via Meta WhatsApp Cloud API
    */
   @Post('whatsapp/send-message')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('super_admin', 'superadmin', 'admin', 'management', 'sales', 'sub_admin')
   async sendWhatsAppMessage(@Req() req: any, @Body() dto: SendWhatsAppMessageDto) {
     const rawMessage = (dto.message || '').trim();
     const mediaUrl = (dto.mediaUrl || '').trim() || (isImageLink(rawMessage) ? rawMessage : '');
@@ -240,7 +241,8 @@ export class MetaController {
    * CRM Agent Template Sender Endpoint using Meta WhatsApp Cloud API pre-approved templates
    */
   @Post('whatsapp/send-template')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('super_admin', 'superadmin', 'admin', 'management', 'sales', 'sub_admin')
   async sendWhatsAppTemplate(@Req() req: any, @Body() dto: SendWhatsAppTemplateDto) {
     if (!dto.phone || !dto.templateName) {
       throw new BadRequestException('Phone number and templateName are required');
@@ -337,7 +339,8 @@ export class MetaController {
    * - Sales Executives see ONLY their assigned or created leads.
    */
   @Get('whatsapp/conversations')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('super_admin', 'superadmin', 'admin', 'management', 'sales', 'sub_admin')
   async getWhatsAppConversations(@Req() req: any) {
     const user = req.user;
     const userRole = (user?.role || '').toLowerCase().trim();
@@ -436,7 +439,8 @@ export class MetaController {
    * Delete a single message from lead's conversation history
    */
   @Delete('whatsapp/messages/:leadId/:messageId')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('super_admin', 'superadmin', 'admin', 'management', 'sales', 'sub_admin')
   async deleteWhatsAppMessage(
     @Param('leadId') leadId: string,
     @Param('messageId') messageId: string,
@@ -481,7 +485,8 @@ export class MetaController {
    * Clear all messages (bulk delete chat) for a lead
    */
   @Delete('whatsapp/conversations/:leadId/clear')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('super_admin', 'superadmin', 'admin', 'management', 'sales', 'sub_admin')
   async clearWhatsAppConversation(
     @Param('leadId') leadId: string,
     @Req() req: any,
@@ -516,7 +521,8 @@ export class MetaController {
    * Re-fetches incomplete Meta Leads (phone='0000000000') from Meta Graph API
    */
   @Post('resync-leads')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('super_admin', 'superadmin', 'admin', 'management', 'sales', 'sub_admin')
   @HttpCode(HttpStatus.OK)
   async resyncIncompleteLeads() {
     const res = await this.metaWebhookService.resyncIncompleteMetaLeads();
