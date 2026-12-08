@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Put, Delete, Param, Body, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Param, Body, Query, UseGuards, ForbiddenException } from '@nestjs/common';
 import { AttendanceService } from './attendance.service';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
@@ -107,11 +107,28 @@ export class AttendanceController {
   }
 
   @Put(':id/edit-time')
-  @Roles('admin', 'management', 'hr')
+  @Roles('admin', 'management', 'hr', 'super_admin', 'superadmin')
   async editAttendance(
     @Param('id') id: string,
-    @Body() body: { checkInTime?: string; checkOutTime?: string; status?: string; notes?: string; employeeId?: string; userId?: string; date?: string },
+    @Body()
+    body: {
+      checkInTime?: string;
+      checkOutTime?: string;
+      status?: string;
+      notes?: string;
+      employeeId?: string;
+      userId?: string;
+      date?: string;
+      totalBreakMinutes?: number;
+      clearActiveBreak?: boolean;
+    },
+    @CurrentUser() user: any,
   ) {
+    const roleLower = (user?.role || '').toLowerCase().trim();
+    const isAdminOnly = ['admin', 'super_admin', 'superadmin'].includes(roleLower);
+    if ((body.totalBreakMinutes !== undefined || body.clearActiveBreak) && !isAdminOnly) {
+      throw new ForbiddenException('Only Admin can adjust or fix Lunch / Break duration');
+    }
     const att = await this.attendanceService.editAttendance(id, body);
     return { message: 'Attendance updated successfully', data: att };
   }

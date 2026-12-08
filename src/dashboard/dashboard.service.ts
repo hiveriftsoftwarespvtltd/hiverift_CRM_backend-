@@ -27,6 +27,30 @@ export class DashboardService {
     @InjectModel(Quotation.name) private quotationModel: Model<QuotationDocument>,
   ) { }
 
+  private getISTDayBounds(baseDate: Date = new Date()): { startOfDay: Date; endOfDay: Date } {
+    try {
+      const formatter = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      });
+      const parts = formatter.formatToParts(baseDate);
+      const year = Number(parts.find((p) => p.type === 'year')?.value);
+      const month = Number(parts.find((p) => p.type === 'month')?.value);
+      const day = Number(parts.find((p) => p.type === 'day')?.value);
+      const startOfDay = new Date(Date.UTC(year, month - 1, day - 1, 18, 30, 0, 0));
+      const endOfDay = new Date(startOfDay.getTime() + 24 * 60 * 60 * 1000 - 1);
+      return { startOfDay, endOfDay };
+    } catch {
+      const shifted = new Date(baseDate.getTime() + 330 * 60 * 1000);
+      shifted.setUTCHours(0, 0, 0, 0);
+      const startOfDay = new Date(shifted.getTime() - 330 * 60 * 1000);
+      const endOfDay = new Date(startOfDay.getTime() + 24 * 60 * 60 * 1000 - 1);
+      return { startOfDay, endOfDay };
+    }
+  }
+
   private async getSalesTrend(period: string = '7d', userFilter?: any) {
     const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -338,8 +362,7 @@ export class DashboardService {
   // ================= ADMIN / SUPER ADMIN DASHBOARD =================
   async getAdminDashboard(period: string = '7d') {
     const now = new Date();
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-    const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+    const { startOfDay: startOfToday, endOfDay: endOfToday } = this.getISTDayBounds(now);
     const today = startOfToday;
     const tomorrow = new Date(startOfToday.getTime() + 24 * 60 * 60 * 1000);
 
@@ -392,7 +415,7 @@ export class DashboardService {
       this.renewalModel.countDocuments({ status: 'next_7_days' }),
       this.renewalModel.countDocuments({ status: 'next_30_days' }),
       this.attendanceModel.aggregate([
-        { $match: { date: startOfToday } },
+        { $match: { date: { $gte: startOfToday, $lte: endOfToday } } },
         { $group: { _id: '$status', count: { $sum: 1 } } },
       ]),
       this.userModel.countDocuments({ isActive: true }),
@@ -424,9 +447,15 @@ export class DashboardService {
       this.getLeadSourceTrend(period),
     ]);
 
-    const presentCount = todayAttendanceAgg.reduce((acc, curr) => (curr._id !== 'absent' ? acc + curr.count : acc), 0);
+    const presentCount = todayAttendanceAgg.reduce(
+      (acc, curr) => (!['absent', 'leave'].includes(curr._id) ? acc + curr.count : acc),
+      0,
+    );
     const lateCount = todayAttendanceAgg.find((a) => a._id === 'late')?.count || 0;
-    const onTimeCount = todayAttendanceAgg.find((a) => a._id === 'present')?.count || 0;
+    const onTimeCount = todayAttendanceAgg.reduce(
+      (acc, curr) => (['present', 'wfh'].includes(curr._id) ? acc + curr.count : acc),
+      0,
+    );
     const wonCount = leadsByStatus.find((s) => s._id === 'won')?.count || 0;
     const lostCount = leadsByStatus.find((s) => s._id === 'lost')?.count || 0;
 
@@ -678,8 +707,9 @@ export class DashboardService {
 
   // ================= HR DASHBOARD =================
   async getHRDashboard() {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const now = new Date();
+    const { startOfDay: startOfToday, endOfDay: endOfToday } = this.getISTDayBounds(now);
+    const today = startOfToday;
 
     const [
       totalEmployees,
@@ -694,7 +724,7 @@ export class DashboardService {
         { $group: { _id: '$role', count: { $sum: 1 } } },
       ]),
       this.attendanceModel
-        .find({ date: today })
+        .find({ date: { $gte: startOfToday, $lte: endOfToday } })
         .populate('employee', 'name email role department')
         .sort({ checkIn: -1 }),
       this.leaveModel
@@ -709,8 +739,8 @@ export class DashboardService {
       }),
     ]);
 
-    const presentToday = todayAttendanceList.filter((a) => a.status !== 'absent').length;
-    const onTimeToday = todayAttendanceList.filter((a) => a.status === 'present').length;
+    const presentToday = todayAttendanceList.filter((a) => !['absent', 'leave'].includes(a.status)).length;
+    const onTimeToday = todayAttendanceList.filter((a) => ['present', 'wfh'].includes(a.status)).length;
     const lateToday = todayAttendanceList.filter((a) => a.status === 'late').length;
     const absentToday = Math.max(0, totalEmployees - presentToday);
 

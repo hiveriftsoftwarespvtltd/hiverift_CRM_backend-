@@ -599,7 +599,17 @@ export class AttendanceService implements OnModuleInit {
    */
   async editAttendance(
     id: string,
-    updateDto: { checkInTime?: string; checkOutTime?: string; status?: string; notes?: string; employeeId?: string; userId?: string; date?: string },
+    updateDto: {
+      checkInTime?: string;
+      checkOutTime?: string;
+      status?: string;
+      notes?: string;
+      employeeId?: string;
+      userId?: string;
+      date?: string;
+      totalBreakMinutes?: number;
+      clearActiveBreak?: boolean;
+    },
   ): Promise<AttendanceDocument> {
     let attendance: AttendanceDocument | null = null;
     if (Types.ObjectId.isValid(id)) {
@@ -703,9 +713,82 @@ export class AttendanceService implements OnModuleInit {
     }
 
     if (attendance.checkIn && attendance.checkOut) {
+      if (new Date(attendance.checkOut).getTime() < new Date(attendance.checkIn).getTime()) {
+        throw new BadRequestException(
+          'Check-Out time cannot be earlier than Check-In time. Please verify AM/PM.',
+        );
+      }
+    }
+
+    // Admin Break / Lunch duration fix & active stuck break cleanup
+    if (updateDto.clearActiveBreak && attendance.activeBreak?.startTime) {
+      if (updateDto.totalBreakMinutes === undefined) {
+        const endRef = attendance.checkOut ? new Date(attendance.checkOut) : new Date();
+        const startRef = new Date(attendance.activeBreak.startTime);
+        const addedMins = Math.max(0, Math.round((endRef.getTime() - startRef.getTime()) / (1000 * 60)));
+        if (!attendance.breaks) attendance.breaks = [];
+        attendance.breaks.push({
+          type: attendance.activeBreak.type || 'Lunch Break',
+          startTime: attendance.activeBreak.startTime,
+          endTime: endRef,
+          durationMinutes: addedMins,
+        });
+        attendance.totalBreakMinutes = attendance.breaks.reduce(
+          (sum, b) => sum + (b.durationMinutes || 0),
+          0,
+        );
+      }
+      attendance.activeBreak = undefined;
+    }
+
+    if (updateDto.totalBreakMinutes !== undefined && updateDto.totalBreakMinutes !== null && String(updateDto.totalBreakMinutes) !== '') {
+      const parsedBreak = Number(updateDto.totalBreakMinutes);
+      if (Number.isNaN(parsedBreak) || parsedBreak < 0) {
+        throw new BadRequestException('Break / Lunch duration must be a non-negative number of minutes');
+      }
+      const cleanMins = Math.round(parsedBreak);
+      attendance.totalBreakMinutes = cleanMins;
+      // Clear active break if admin manually set fixed break total
+      if (attendance.activeBreak) {
+        attendance.activeBreak = undefined;
+      }
+      // Keep breaks array reconciled so later breaks in the same day sum from the adjusted baseline
+      if (cleanMins === 0) {
+        attendance.breaks = [];
+      } else {
+        const existingSum = (attendance.breaks || []).reduce(
+          (sum, b) => sum + (b.durationMinutes || 0),
+          0,
+        );
+        if (existingSum !== cleanMins) {
+          const refStart = attendance.checkIn ? new Date(attendance.checkIn) : new Date();
+          attendance.breaks = [
+            {
+              type: 'Lunch / Break (Fixed by Admin)',
+              startTime: refStart,
+              endTime: new Date(refStart.getTime() + cleanMins * 60 * 1000),
+              durationMinutes: cleanMins,
+            },
+          ];
+        }
+      }
+    }
+
+    if (attendance.checkIn && attendance.checkOut) {
       const grossHours = (new Date(attendance.checkOut).getTime() - new Date(attendance.checkIn).getTime()) / (1000 * 60 * 60);
       const totalBreakHours = (attendance.totalBreakMinutes || 0) / 60;
       attendance.workingHours = Math.round(Math.max(0, grossHours - totalBreakHours) * 100) / 100;
+
+      if (!updateDto.status || updateDto.status === 'auto') {
+        const istMinutes = getISTMinutes(new Date(attendance.checkIn));
+        if (attendance.workingHours < 4.5 || istMinutes >= 780) {
+          attendance.status = 'half_day';
+        } else if (istMinutes <= 600) {
+          attendance.status = 'present';
+        } else {
+          attendance.status = 'late';
+        }
+      }
     }
 
     if (updateDto.status && updateDto.status !== 'auto') {
