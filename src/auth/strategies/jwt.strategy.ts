@@ -28,6 +28,8 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
       email: user.email,
       role: user.role,
       department: user.department,
+      designation: user.designation,
+      isDepartmentHead: Boolean(user.isDepartmentHead),
       clientRef: user.clientRef,
       canExportMarketingReports: Boolean((user as any).canExportMarketingReports),
     };

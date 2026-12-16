@@ -32,8 +32,15 @@ export class AuthService {
   }
 
   async refresh(userId: string, refreshToken: string) {
+    if (!userId || !refreshToken) {
+      throw new UnauthorizedException('Invalid refresh token. Please login again.');
+    }
     const user = await this.usersService.findByRefreshToken(userId, refreshToken);
     if (!user) throw new UnauthorizedException('Invalid refresh token. Please login again.');
+    if (!user.isActive) {
+      await this.usersService.updateRefreshToken(user._id.toString(), null);
+      throw new UnauthorizedException('Your account has been deactivated. Contact admin.');
+    }
 
     const tokens = await this.generateTokens(user._id.toString(), user.email, user.role);
     await this.usersService.updateRefreshToken(user._id.toString(), tokens.refreshToken);

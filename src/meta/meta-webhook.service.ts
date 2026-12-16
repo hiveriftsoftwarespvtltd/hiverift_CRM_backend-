@@ -10,6 +10,7 @@ import { LeadRoundRobinService, RoundRobinAssignee } from '../leads/lead-round-r
 import { MetaService } from './meta.service';
 import { MetaWebhookPayload, MappedMetaLeadData, MetaLeadGraphResponse } from './interfaces/meta.interface';
 import { WhatsappInboxService } from '../whatsapp-campaigns/services/whatsapp-inbox.service';
+import { WhatsappCampaignsService } from '../whatsapp-campaigns/services/whatsapp-campaigns.service';
 import { MarketingSyncService } from '../marketing/services/marketing-sync.service';
 
 function sanitizePhone(phoneStr?: string): string {
@@ -36,6 +37,7 @@ export class MetaWebhookService {
     private readonly notificationsService: NotificationsService,
     @Optional() private readonly leadRoundRobinService?: LeadRoundRobinService,
     @Optional() @Inject(forwardRef(() => WhatsappInboxService)) private readonly whatsappInboxService?: WhatsappInboxService,
+    @Optional() @Inject(forwardRef(() => WhatsappCampaignsService)) private readonly whatsappCampaignsService?: WhatsappCampaignsService,
     @Optional() private readonly marketingSyncService?: MarketingSyncService,
   ) {}
 
@@ -244,42 +246,13 @@ export class MetaWebhookService {
                 });
               }
 
-              // Also update WhatsApp Campaign Recipient status tracking
-              try {
-                const recipientModel = this.leadModel.db.models['WhatsappCampaignRecipient'];
-                const campaignModel = this.leadModel.db.models['WhatsappCampaign'];
-                if (recipientModel && campaignModel) {
-                  const rec = await recipientModel.findOne({ whatsappMessageId: wamid });
-                  if (rec) {
-                    const oldSt = rec.status;
-                    const newSt = String(statusName).toLowerCase();
-                    if (newSt === 'delivered' && oldSt !== 'delivered' && oldSt !== 'read') {
-                      rec.status = 'delivered';
-                      rec.deliveredAt = st.timestamp ? new Date(parseInt(st.timestamp, 10) * 1000) : new Date();
-                      await rec.save();
-                      await campaignModel.findByIdAndUpdate(rec.campaignId, { $inc: { deliveredCount: 1 } });
-                    } else if (newSt === 'read' && oldSt !== 'read') {
-                      rec.status = 'read';
-                      rec.readAt = st.timestamp ? new Date(parseInt(st.timestamp, 10) * 1000) : new Date();
-                      if (!rec.deliveredAt) rec.deliveredAt = rec.readAt;
-                      await rec.save();
-                      const incObj: any = { readCount: 1 };
-                      if (oldSt !== 'delivered') incObj.deliveredCount = 1;
-                      await campaignModel.findByIdAndUpdate(rec.campaignId, { $inc: incObj });
-                    } else if (newSt === 'failed' && oldSt !== 'failed') {
-                      rec.status = 'failed';
-                      rec.failedAt = st.timestamp ? new Date(parseInt(st.timestamp, 10) * 1000) : new Date();
-                      if (st.errors && st.errors.length > 0) {
-                        rec.errorMessage = st.errors[0]?.message || st.errors[0]?.title || 'Meta delivery failure';
-                        rec.errorCode = String(st.errors[0]?.code || '');
-                      }
-                      await rec.save();
-                      await campaignModel.findByIdAndUpdate(rec.campaignId, { $inc: { failedCount: 1 } });
-                    }
-                  }
-                }
-              } catch (waErr: any) {
-                this.logger.warn(`Campaign webhook sync warning: ${waErr?.message}`);
+              // Update WhatsApp Campaign Recipient status tracking
+              if (this.whatsappCampaignsService) {
+                this.whatsappCampaignsService
+                  .handleWebhookStatus(wamid, statusName, st.timestamp, st.errors)
+                  .catch((waErr) => {
+                    this.logger.warn(`Campaign webhook sync warning: ${waErr?.message}`);
+                  });
               }
             }
           }
@@ -509,7 +482,9 @@ export class MetaWebhookService {
       if (!existingLeadByContact.formName && mapped.formName) existingLeadByContact.formName = mapped.formName;
       if (mapped.metaRawData) existingLeadByContact.metaRawData = mapped.metaRawData;
 
-      return await existingLeadByContact.save();
+      const enrichedLead = await existingLeadByContact.save();
+      this.marketingSyncService?.enqueueSync(enrichedLead);
+      return enrichedLead;
     }
 
     // 5. CREATE NEW CRM LEAD (Case C)

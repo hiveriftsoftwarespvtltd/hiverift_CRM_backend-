@@ -75,7 +75,7 @@ export class RenewalsService {
     const renewal = await this.renewalModel.findByIdAndUpdate(
       id,
       { status: 'renewed', renewedAt: new Date(), newExpiryDate, ...(amount ? { amount } : {}) },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (!renewal) throw new NotFoundException('Renewal not found');
     return renewal;
@@ -86,7 +86,7 @@ export class RenewalsService {
     if (dto.client) payload.client = new Types.ObjectId(dto.client);
     if (dto.project) payload.project = new Types.ObjectId(dto.project);
     if (dto.assignedSales) payload.assignedSales = new Types.ObjectId(dto.assignedSales);
-    const renewal = await this.renewalModel.findByIdAndUpdate(id, payload, { new: true });
+    const renewal = await this.renewalModel.findByIdAndUpdate(id, payload, { returnDocument: 'after' });
     if (!renewal) throw new NotFoundException('Renewal not found');
     return renewal;
   }

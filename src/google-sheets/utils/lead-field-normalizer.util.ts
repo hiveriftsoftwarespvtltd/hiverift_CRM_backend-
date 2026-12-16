@@ -136,7 +136,26 @@ export function coerceLeadSource(raw?: string): string | undefined {
   const matched = (Object.values(LeadSource) as string[]).find(
     (s) => s.toLowerCase() === lower,
   );
-  return matched || LeadSource.OTHER;
+  if (matched) return matched;
+  if (['meta', 'fb', 'ig', 'instagram', 'facebook'].includes(lower)) {
+    return LeadSource.META;
+  }
+  if (['google_ads', 'adwords', 'gads'].includes(lower)) {
+    return LeadSource.GOOGLE;
+  }
+  return LeadSource.OTHER;
+}
+
+/**
+ * Strips Meta Instant Forms sheet ID prefixes such as l:, c:, as:, ag:, f:
+ * so sheet IDs align cleanly with Meta Graph/Webhook numeric IDs.
+ */
+export function stripMetaTrackingPrefix(raw?: any): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return undefined;
+  const cleaned = trimmed.replace(/^(?:l|c|as|ag|f):/i, '').trim();
+  return cleaned || undefined;
 }
 
 export function serializeLeadFieldForSheet(lead: any, crmField: string): string {
@@ -144,6 +163,26 @@ export function serializeLeadFieldForSheet(lead: any, crmField: string): string 
   switch (crmField) {
     case 'crm_lead_id':
       return String(lead.leadId || '');
+    case 'metaLeadId':
+      return String(lead.metaLeadId || '');
+    case 'platform':
+      return String(lead.platform || '');
+    case 'campaignId':
+      return String(lead.campaignId || '');
+    case 'campaignName':
+      return String(lead.campaignName || '');
+    case 'adSetId':
+      return String(lead.adSetId || '');
+    case 'adSetName':
+      return String(lead.adSetName || '');
+    case 'adId':
+      return String(lead.adId || '');
+    case 'adName':
+      return String(lead.adName || '');
+    case 'formId':
+      return String(lead.formId || '');
+    case 'formName':
+      return String(lead.formName || '');
     case 'name':
       return String(lead.name || '');
     case 'phone':

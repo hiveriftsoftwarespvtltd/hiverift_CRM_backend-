@@ -161,7 +161,7 @@ export class PaymentsService {
       status,
     };
 
-    const updated = await this.paymentModel.findByIdAndUpdate(id, payload, { new: true });
+    const updated = await this.paymentModel.findByIdAndUpdate(id, payload, { returnDocument: 'after' });
     if (!updated) throw new NotFoundException('Payment record not found');
     return updated;
   }

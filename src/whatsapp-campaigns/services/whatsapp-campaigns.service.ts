@@ -25,6 +25,8 @@ import {
 import {
   WhatsappTemplate,
   WhatsappTemplateDocument,
+  extractPlaceholderIndices,
+  buildTextHeaderComponent,
 } from '../schemas/whatsapp-template.schema';
 import {
   WhatsappCampaign,
@@ -207,6 +209,10 @@ export class WhatsappCampaignsService {
       const sevenDaysAgo = new Date(Date.now() - 6 * 24 * 60 * 60 * 1000);
       sevenDaysAgo.setHours(0, 0, 0, 0);
 
+      const myConvIds = await this.conversationModel.distinct('_id', {
+        $or: [{ assignedEmployeeId: scope.userObjId }, { ownerId: scope.userObjId }],
+      });
+
       const [
         runningCampaigns,
         scheduledCampaigns,
@@ -234,7 +240,10 @@ export class WhatsappCampaignsService {
         }),
         this.optoutModel.countDocuments({ isActive: true }),
         this.inboxMessageModel
-          .find({ direction: InboxMessageDirection.INCOMING })
+          .find({
+            direction: InboxMessageDirection.INCOMING,
+            conversationId: { $in: myConvIds },
+          })
           .sort({ timestamp: -1 })
           .limit(5)
           .populate('conversationId', 'contactName phoneNumber')
@@ -616,7 +625,6 @@ export class WhatsappCampaignsService {
           campaignId: savedCampaign._id,
           recipientSource: 'crm_lead',
           crmLeadId: lead._id,
-          sourceType: 'crm_lead',
           sourceLeadId: lead._id,
           assignedEmployeeId: lead.assignedTo || undefined, // IMPORTANT: preserves original CRM lead assignment
           ownerId: scope.userObjId,
@@ -727,7 +735,6 @@ export class WhatsappCampaignsService {
           campaignId: savedCampaign._id,
           recipientSource: 'imported_lead',
           importedLeadId: lead._id,
-          sourceType: 'imported_lead',
           sourceLeadId: lead._id,
           assignedEmployeeId: lead.ownerId || lead.createdBy || undefined,
           ownerId: scope.userObjId,
@@ -1230,7 +1237,6 @@ export class WhatsappCampaignsService {
       recipientSource: rec.recipientSource,
       crmLeadId: rec.crmLeadId,
       importedLeadId: rec.importedLeadId,
-      sourceType: rec.sourceType,
       sourceLeadId: rec.sourceLeadId,
       assignedEmployeeId: rec.assignedEmployeeId,
       ownerId: scope.userObjId,
@@ -1281,7 +1287,8 @@ export class WhatsappCampaignsService {
     const pending = campaign.pendingCount || 0;
     const skipped = campaign.skippedCount || 0;
 
-    const progressPercentage = total > 0 ? Math.round(((sent + failed + skipped) / total) * 100) : 0;
+    const processed = Math.max(0, total - pending);
+    const progressPercentage = total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : 0;
 
     return {
       campaignId: campaign.campaignId,
@@ -1295,7 +1302,7 @@ export class WhatsappCampaignsService {
       failed,
       pending,
       skipped,
-      progressPercentage: Math.min(100, progressPercentage),
+      progressPercentage,
     };
   }
 
@@ -1496,13 +1503,30 @@ export class WhatsappCampaignsService {
       throw new BadRequestException('Selected template must be Meta APPROVED');
     }
 
+    const sampleFieldValues: Record<string, string> = {
+      name: 'Test User',
+      company: 'HiveRift Demo Pvt Ltd',
+      email: 'test@hiverift.com',
+      phoneNumber: '9876543210',
+    };
+    const resolveTestParam = (key?: string): string => {
+      if (!key) return 'Test User';
+      return sampleFieldValues[key] || key;
+    };
+
     const suppressedSet = this.optoutService ? await this.optoutService.getOptedOutPhoneSet(phones) : new Set<string>();
     const bodyText = template.body || '';
-    const varMatches = Array.from(new Set(bodyText.match(/\{\{(\d+)\}\}/g) || []));
-    const params: string[] = [];
-    for (let i = 1; i <= varMatches.length; i++) {
-      const mapped = dto.variableMappings?.[String(i)];
-      params.push(mapped && mapped !== 'name' ? mapped : 'Test User');
+    const bodyVarIndices = extractPlaceholderIndices(bodyText);
+    const params: string[] = bodyVarIndices.map((idx) =>
+      resolveTestParam(dto.variableMappings?.[String(idx)]),
+    );
+
+    const extraComponents: any[] = [];
+    const headerComponent = buildTextHeaderComponent(template, (idx) =>
+      resolveTestParam(dto.variableMappings?.[`header_${idx}`] || dto.variableMappings?.[String(idx)]),
+    );
+    if (headerComponent) {
+      extraComponents.push(headerComponent);
     }
 
     const results: Array<{ phone: string; success: boolean; wamid?: string; error?: string }> = [];
@@ -1516,6 +1540,7 @@ export class WhatsappCampaignsService {
         template.name,
         params,
         template.language || 'en',
+        extraComponents,
       );
       results.push({
         phone,
@@ -1571,9 +1596,30 @@ export class WhatsappCampaignsService {
       recipient.errorCategory = classifyMetaError(recipient.errorCode, recipient.errorMessage).category;
       await recipient.save();
 
-      await this.campaignModel.findByIdAndUpdate(recipient.campaignId, {
-        $inc: { failedCount: 1 },
-      });
+      // Adjust sent/delivered/read counters if failure arrived asynchronously after dispatch
+      const hadSentCount = ['sent', 'delivered', 'read'].includes(oldStatus);
+      const hadDeliveredCount = ['delivered', 'read'].includes(oldStatus);
+      const hadReadCount = oldStatus === 'read';
+
+      await this.campaignModel.updateOne({ _id: recipient.campaignId }, { $inc: { failedCount: 1 } });
+      if (hadSentCount) {
+        await this.campaignModel.updateOne(
+          { _id: recipient.campaignId, sentCount: { $gt: 0 } },
+          { $inc: { sentCount: -1 } },
+        );
+      }
+      if (hadDeliveredCount) {
+        await this.campaignModel.updateOne(
+          { _id: recipient.campaignId, deliveredCount: { $gt: 0 } },
+          { $inc: { deliveredCount: -1 } },
+        );
+      }
+      if (hadReadCount) {
+        await this.campaignModel.updateOne(
+          { _id: recipient.campaignId, readCount: { $gt: 0 } },
+          { $inc: { readCount: -1 } },
+        );
+      }
       this.logger.warn(`WhatsApp Recipient [${recipient.phoneNumber}] marked FAILED: ${recipient.errorMessage}`);
     }
   }

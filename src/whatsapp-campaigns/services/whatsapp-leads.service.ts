@@ -356,10 +356,19 @@ export class WhatsappLeadsService {
       }
     }
 
+    const previousPhone = lead.phoneNumber;
+
     if (dto.phoneNumber) {
       const cleanPhone = sanitizePhoneNumber(dto.phoneNumber);
       if (!cleanPhone || cleanPhone.length !== 10) {
         throw new BadRequestException('Phone number must be a valid 10-digit number');
+      }
+      const duplicate = await this.importedLeadModel
+        .findOne({ phoneNumber: cleanPhone, _id: { $ne: lead._id } })
+        .select('_id')
+        .lean();
+      if (duplicate) {
+        throw new BadRequestException(`An imported lead with phone ${cleanPhone} already exists`);
       }
       lead.phoneNumber = cleanPhone;
     }
@@ -372,6 +381,29 @@ export class WhatsappLeadsService {
     if (dto.status) lead.status = dto.status;
 
     const saved = await lead.save();
+
+    // Sync contact name / updated phone to existing WhatsApp Inbox conversation instead of leaving an orphan thread
+    try {
+      const convUpdate: any = {};
+      if (saved.name) convUpdate.contactName = saved.name;
+      if (previousPhone && previousPhone !== saved.phoneNumber) {
+        const conflictConv = await this.conversationModel
+          .findOne({ phoneNumber: saved.phoneNumber })
+          .select('_id')
+          .lean();
+        if (!conflictConv) {
+          convUpdate.phoneNumber = saved.phoneNumber;
+        }
+      }
+      if (Object.keys(convUpdate).length > 0) {
+        await this.conversationModel.updateMany(
+          { importedLeadId: saved._id },
+          { $set: convUpdate },
+        );
+      }
+    } catch (syncErr: any) {
+      this.logger.warn(`Failed to sync updated imported lead to inbox conversation: ${syncErr?.message}`);
+    }
     await this.syncImportedLeadsToInbox([saved]);
 
     await this.auditService.log({

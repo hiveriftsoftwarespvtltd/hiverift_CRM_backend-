@@ -21,8 +21,7 @@ export class WhatsappCampaignRecipient {
   @Prop({ required: true, enum: ['crm_lead', 'imported_lead'] })
   recipientSource: string;
 
-  @Prop({ type: String })
-  sourceType?: string; // 'crm_lead' | 'imported_lead'
+
 
   @Prop({ type: Types.ObjectId, index: true })
   sourceLeadId?: Types.ObjectId;

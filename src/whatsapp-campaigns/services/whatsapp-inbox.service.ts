@@ -75,7 +75,19 @@ export class WhatsappInboxService {
     @Inject(forwardRef(() => MetaService))
     private readonly metaService: MetaService,
     @Optional() private readonly optoutService?: WhatsappOptoutService,
-  ) {}
+  ) { }
+
+  /**
+   * Ensures regular Sales Employees can only view/modify conversations assigned to or owned by them
+   */
+  private assertConversationAccess(conversation: any, scope: UserAccessScope, action = 'access'): void {
+    if (!scope.isSalesEmployee) return;
+    const assignedId = conversation.assignedEmployeeId?._id?.toString() || conversation.assignedEmployeeId?.toString();
+    const ownerId = conversation.ownerId?.toString();
+    if (assignedId !== scope.userId && ownerId !== scope.userId) {
+      throw new ForbiddenException(`You do not have permission to ${action} this conversation`);
+    }
+  }
 
   /**
    * Helper to normalize a phone number into clean 10-digit format
@@ -123,7 +135,7 @@ export class WhatsappInboxService {
           payload: message,
         },
       },
-      { upsert: true, new: true },
+      { upsert: true, returnDocument: 'after' },
     );
 
     const rawFrom = message?.from || contact?.wa_id || '';
@@ -335,6 +347,7 @@ export class WhatsappInboxService {
           .catch((optErr) =>
             this.logger.warn(`Opt-out auto-record warning for ${cleanPhone}: ${optErr?.message}`),
           );
+
       }
     }
 
@@ -639,14 +652,7 @@ export class WhatsappInboxService {
 
     // Permission Verification:
     // Sales employees can only access conversations assigned to them or created by them
-    if (scope.isSalesEmployee) {
-      const assignedId = conversation.assignedEmployeeId?._id?.toString() || conversation.assignedEmployeeId?.toString();
-      const ownerId = conversation.ownerId?.toString();
-      const isAllowed = assignedId === scope.userId || ownerId === scope.userId;
-      if (!isAllowed) {
-        throw new ForbiddenException('You do not have permission to access this conversation');
-      }
-    }
+    this.assertConversationAccess(conversation, scope, 'access');
 
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 60));
     const messageQuery: any = { conversationId: new Types.ObjectId(conversationId) };
@@ -716,14 +722,7 @@ export class WhatsappInboxService {
     }
 
     // Permission Verification:
-    if (scope.isSalesEmployee) {
-      const assignedId = conversation.assignedEmployeeId?.toString();
-      const ownerId = conversation.ownerId?.toString();
-      const isAllowed = assignedId === scope.userId || ownerId === scope.userId;
-      if (!isAllowed) {
-        throw new ForbiddenException('You do not have permission to reply to this conversation');
-      }
-    }
+    this.assertConversationAccess(conversation, scope, 'reply to');
 
     // Check 24-Hour Customer Service Window
     const now = new Date();
@@ -747,8 +746,11 @@ export class WhatsappInboxService {
     if (dto.templateName) {
       msgType = InboxMessageType.TEMPLATE;
 
-      // Look up template in DB to verify parameters and language
-      const template = await this.templateModel.findOne({ name: dto.templateName }).lean();
+      // Look up active/approved template in DB to verify parameters and language
+      const template = await this.templateModel
+        .findOne({ name: dto.templateName })
+        .sort({ isActive: -1, updatedAt: -1 })
+        .lean();
       const language = template?.language || 'en';
 
       let paramsToSend: string[] = dto.parameters || [];
@@ -953,6 +955,13 @@ export class WhatsappInboxService {
       throw new BadRequestException('Invalid conversation ID');
     }
 
+    const scope = getUserAccessScope(user);
+    const conversation = await this.conversationModel.findById(conversationId).lean();
+    if (!conversation) {
+      throw new NotFoundException('Conversation not found');
+    }
+    this.assertConversationAccess(conversation, scope, 'update');
+
     await Promise.all([
       this.conversationModel.findByIdAndUpdate(conversationId, { $set: { unreadCount: 0 } }),
       this.messageModel.updateMany(
@@ -1032,12 +1041,27 @@ export class WhatsappInboxService {
     let contactName = dto.name || `WhatsApp Contact (${cleanPhone})`;
 
     if (lead) {
+      if (scope.isSalesEmployee) {
+        const assignedStr = lead.assignedTo ? lead.assignedTo.toString() : '';
+        const createdStr = lead.createdBy ? lead.createdBy.toString() : '';
+        if (assignedStr !== scope.userId && createdStr !== scope.userId) {
+          throw new ForbiddenException('You do not have permission to start a WhatsApp chat for this CRM lead');
+        }
+      }
       sourceType = ConversationSourceType.CRM_LEAD;
       crmLeadId = lead._id as Types.ObjectId;
       contactName = lead.name || contactName;
       assignedEmployeeId = lead.assignedTo || lead.createdBy || scope.userObjId;
       ownerId = lead.assignedTo || lead.createdBy || scope.userObjId;
     } else if (importedLead) {
+      if (scope.isSalesEmployee) {
+        const impOwner = importedLead.ownerId?.toString() || '';
+        const impCreated = importedLead.createdBy?.toString() || '';
+        const impAssigned = importedLead.assignedTo?.toString() || '';
+        if (impOwner !== scope.userId && impCreated !== scope.userId && impAssigned !== scope.userId) {
+          throw new ForbiddenException('You do not have permission to start a WhatsApp chat for this imported lead');
+        }
+      }
       sourceType = ConversationSourceType.IMPORTED_LEAD;
       importedLeadId = importedLead._id as Types.ObjectId;
       contactName = importedLead.name || contactName;
@@ -1052,6 +1076,7 @@ export class WhatsappInboxService {
     let conv = await this.conversationModel.findOne({ phoneNumber: cleanPhone });
 
     if (conv) {
+      this.assertConversationAccess(conv, scope, 'access');
       let updated = false;
       if (!conv.crmLeadId && crmLeadId) {
         conv.crmLeadId = crmLeadId;
@@ -1133,34 +1158,59 @@ export class WhatsappInboxService {
     if (!q || q.trim().length < 2) {
       return { crmLeads: [], importedLeads: [] };
     }
+    const scope = getUserAccessScope(user);
     const cleanQ = q.trim();
     const safeRegex = new RegExp(cleanQ.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&'), 'i');
 
+    const crmFilter: any = {
+      $or: [
+        { name: safeRegex },
+        { phone: safeRegex },
+        { whatsapp: safeRegex },
+        { leadId: safeRegex },
+        { company: safeRegex },
+      ],
+    };
+    const importedFilter: any = {
+      $or: [
+        { name: safeRegex },
+        { phoneNumber: safeRegex },
+        { phone: safeRegex },
+        { email: safeRegex },
+        { company: safeRegex },
+      ],
+    };
+
+    if (scope.isSalesEmployee) {
+      const crmOwnedFilter = {
+        $or: [
+          { assignedTo: scope.userObjId },
+          { assignedTo: scope.userId },
+          { createdBy: scope.userObjId },
+          { createdBy: scope.userId },
+        ],
+      };
+      const importedOwnedFilter = {
+        $or: [
+          { ownerId: scope.userObjId },
+          { createdBy: scope.userObjId },
+        ],
+      };
+      Object.assign(crmFilter, { $and: [crmOwnedFilter, { $or: crmFilter.$or }] });
+      delete crmFilter.$or;
+      Object.assign(importedFilter, { $and: [importedOwnedFilter, { $or: importedFilter.$or }] });
+      delete importedFilter.$or;
+    }
+
     const [crmLeads, importedLeads] = await Promise.all([
       this.leadModel
-        .find({
-          $or: [
-            { name: safeRegex },
-            { phone: safeRegex },
-            { whatsapp: safeRegex },
-            { leadId: safeRegex },
-            { company: safeRegex },
-          ],
-        })
+        .find(crmFilter)
         .select('_id leadId name phone whatsapp company status assignedTo requirement')
         .populate('assignedTo', 'name email')
         .limit(8)
         .lean(),
       this.importedLeadModel
-        .find({
-          $or: [
-            { name: safeRegex },
-            { phoneNumber: safeRegex },
-            { phone: safeRegex },
-            { email: safeRegex },
-            { company: safeRegex },
-          ],
-        })
+        .find(importedFilter)
         .select('_id name phoneNumber phone email company status')
         .limit(8)
         .lean(),
@@ -1182,6 +1232,12 @@ export class WhatsappInboxService {
     }
 
     const scope = getUserAccessScope(user);
+    const existing = await this.conversationModel.findById(conversationId).lean();
+    if (!existing) {
+      throw new NotFoundException('Conversation not found');
+    }
+    this.assertConversationAccess(existing, scope, 'add notes to');
+
     const note = {
       _id: new Types.ObjectId(),
       authorName: scope.userName || user?.name || 'CRM User',
@@ -1193,7 +1249,7 @@ export class WhatsappInboxService {
       .findByIdAndUpdate(
         conversationId,
         { $push: { notes: note } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean();
 

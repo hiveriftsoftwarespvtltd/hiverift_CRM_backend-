@@ -1284,7 +1284,7 @@ export class TasksService {
       payload.dependsOnTask = new Types.ObjectId(dto.dependsOnTask);
     }
 
-    const updated = await this.taskModel.findByIdAndUpdate(id, payload, { new: true });
+    const updated = await this.taskModel.findByIdAndUpdate(id, payload, { returnDocument: 'after' });
     if (!updated) throw new NotFoundException('Task not found');
 
     await this.logAudit(id, 'TASK_UPDATED', user, undefined, undefined, 'Task details updated');

@@ -168,7 +168,7 @@ export class ProjectsService {
         payload.assignedTo = payload.assignedTeam[0].user;
       }
     }
-    const project = await this.projectModel.findByIdAndUpdate(id, payload, { new: true })
+    const project = await this.projectModel.findByIdAndUpdate(id, payload, { returnDocument: 'after' })
       .populate('client', 'name company phone email whatsapp address city')
       .populate('assignedTo', 'name email role department')
       .populate('assignedTeam.user', 'name email role department designation avatar')
@@ -183,7 +183,7 @@ export class ProjectsService {
       update.completionDate = new Date();
       update.progress = 100;
     }
-    const project = await this.projectModel.findByIdAndUpdate(id, update, { new: true });
+    const project = await this.projectModel.findByIdAndUpdate(id, update, { returnDocument: 'after' });
     if (!project) throw new NotFoundException('Project not found');
     return project;
   }
@@ -194,7 +194,7 @@ export class ProjectsService {
       update.status = ProjectStatus.COMPLETED;
       update.completionDate = new Date();
     }
-    const project = await this.projectModel.findByIdAndUpdate(id, update, { new: true });
+    const project = await this.projectModel.findByIdAndUpdate(id, update, { returnDocument: 'after' });
     if (!project) throw new NotFoundException('Project not found');
     return project;
   }

@@ -133,7 +133,11 @@ describe('Marketing Lead Tracking Module', () => {
       const validMkt = plainToInstance(MarketingSearchQueryDto, { q: 'MKT-9F12A0BC' });
       expect(await validate(validMkt)).toHaveLength(0);
 
-      for (const bad of ['LEAD', '9876543210', 'john@gmail.com', 'Ravi Sharma', '0012']) {
+      const validMetaId = plainToInstance(MarketingSearchQueryDto, { q: 'l:1827947005130490' });
+      expect(validMetaId.q).toBe('1827947005130490');
+      expect(await validate(validMetaId)).toHaveLength(0);
+
+      for (const bad of ['LEAD', '9876543210', '919876543210', 'john@gmail.com', 'Ravi Sharma', '0012']) {
         const dto = plainToInstance(MarketingSearchQueryDto, { q: bad });
         const errors = await validate(dto);
         expect(errors.length).toBeGreaterThan(0);
@@ -300,6 +304,7 @@ describe('Marketing Lead Tracking Module', () => {
       const synced = await syncService.upsertFromSafeLeadProjection({
         _id: leadIdObj,
         leadId: 'LEAD-0088',
+        metaLeadId: 'l:1827947005130490',
         source: 'instagram',
         platform: 'ig',
         campaignId: 'ig_cmp_9',
@@ -311,9 +316,140 @@ describe('Marketing Lead Tracking Module', () => {
 
       expect(synced).toBeTruthy();
       expect((synced as any).marketing_reference).toBe('MKT-11223344');
+      expect((synced as any).platform_lead_id).toBe('1827947005130490');
       expect((synced as any).current_status).toBe('Follow-up');
       expect((synced as any).phone).toBeUndefined();
       expect((synced as any).email).toBeUndefined();
+    });
+
+    it('recovers from E11000 crm_lead_id collision when stale tracking record points to a deleted lead', async () => {
+      const staleLeadId = new Types.ObjectId();
+      const newLeadId = new Types.ObjectId();
+      const trackingRowId = new Types.ObjectId();
+
+      const mockLeadModel: any = {
+        findById: jest.fn(() => ({
+          lean: jest.fn().mockResolvedValue(null),
+        })),
+      };
+
+      const dupErr: any = new Error(
+        'E11000 duplicate key error collection: hiverift_CRM.marketing_lead_tracking index: crm_lead_id_1 dup key: { crm_lead_id: "LEAD-1546" }',
+      );
+      dupErr.code = 11000;
+      dupErr.keyPattern = { crm_lead_id: 1 };
+
+      const mockTrackingModel: any = {
+        findOneAndUpdate: jest.fn(() => ({
+          lean: jest.fn().mockRejectedValue(dupErr),
+        })),
+        findOne: jest.fn(() => ({
+          lean: jest.fn().mockResolvedValue({
+            _id: trackingRowId,
+            crm_lead_object_id: staleLeadId,
+            crm_lead_id: 'LEAD-1546',
+            marketing_reference: 'MKT-OLD11111',
+            is_deleted: false,
+          }),
+        })),
+        deleteOne: jest.fn().mockResolvedValue({ deletedCount: 1 }),
+        findByIdAndUpdate: jest.fn((_id, update) => ({
+          lean: jest.fn().mockResolvedValue(update.$set),
+        })),
+      };
+
+      const syncService = new MarketingSyncService(mockLeadModel, mockTrackingModel);
+      const result: any = await syncService.upsertFromSafeLeadProjection({
+        _id: newLeadId,
+        leadId: 'LEAD-1546',
+        marketingReference: 'MKT-NEW22222',
+        source: 'meta',
+        platform: 'fb',
+        status: LeadStatus.NEW,
+        isConverted: false,
+        createdAt: new Date('2026-12-15T04:00:00.000Z'),
+      });
+
+      expect(mockTrackingModel.findByIdAndUpdate).toHaveBeenCalledWith(
+        trackingRowId,
+        expect.objectContaining({
+          $set: expect.objectContaining({
+            crm_lead_object_id: newLeadId,
+            crm_lead_id: 'LEAD-1546',
+            is_deleted: false,
+          }),
+        }),
+        { returnDocument: 'after' },
+      );
+      expect(result.crm_lead_object_id).toEqual(newLeadId);
+    });
+
+    it('keeps syncIncremental running when two active leads share the same leadId', async () => {
+      const activeLeadA = new Types.ObjectId();
+      const duplicateLeadB = new Types.ObjectId();
+      const nextLeadC = new Types.ObjectId();
+
+      const leads = [
+        {
+          _id: duplicateLeadB,
+          leadId: 'LEAD-1546',
+          marketingReference: 'MKT-DUP22222',
+          source: 'meta',
+          status: LeadStatus.NEW,
+          createdAt: new Date('2026-12-15T04:00:00.000Z'),
+        },
+        {
+          _id: nextLeadC,
+          leadId: 'LEAD-1547',
+          marketingReference: 'MKT-NEXT3333',
+          source: 'google',
+          status: LeadStatus.CONTACTED,
+          createdAt: new Date('2026-12-15T04:01:00.000Z'),
+        },
+      ];
+
+      const mockLeadModel: any = {
+        find: jest.fn(() => ({
+          sort: jest.fn(() => ({
+            lean: jest.fn().mockResolvedValue(leads),
+          })),
+        })),
+        findById: jest.fn(() => ({
+          lean: jest.fn().mockResolvedValue({ _id: activeLeadA, isArchived: false, leadId: 'LEAD-1546' }),
+        })),
+      };
+
+      const dupErr: any = new Error('E11000 dup key crm_lead_id_1');
+      dupErr.code = 11000;
+      dupErr.keyPattern = { crm_lead_id: 1 };
+
+      const mockTrackingModel: any = {
+        find: jest.fn(() => ({
+          lean: jest.fn().mockResolvedValue([]),
+        })),
+        findOneAndUpdate: jest.fn((filter, update) => ({
+          lean: jest.fn().mockImplementation(async () => {
+            if (String(filter.crm_lead_object_id) === String(duplicateLeadB)) {
+              throw dupErr;
+            }
+            return update.$set;
+          }),
+        })),
+        findOne: jest.fn(() => ({
+          lean: jest.fn().mockResolvedValue({
+            _id: new Types.ObjectId(),
+            crm_lead_object_id: activeLeadA,
+            crm_lead_id: 'LEAD-1546',
+            marketing_reference: 'MKT-ACT11111',
+            is_deleted: false,
+          }),
+        })),
+      };
+
+      const syncService = new MarketingSyncService(mockLeadModel, mockTrackingModel);
+      const summary = await syncService.syncIncremental();
+      expect(summary.synced).toBe(2);
+      expect(mockTrackingModel.findOneAndUpdate).toHaveBeenCalledTimes(2);
     });
   });
 

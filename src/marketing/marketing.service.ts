@@ -293,7 +293,11 @@ export class MarketingService {
       .findOne(
         {
           is_deleted: false,
-          $or: [{ crm_lead_id: normalized }, { marketing_reference: normalized }],
+          $or: [
+            { crm_lead_id: normalized },
+            { marketing_reference: normalized },
+            { platform_lead_id: normalized },
+          ],
         },
         projection,
       )

@@ -69,9 +69,13 @@ export class MarketingSearchQueryDto {
   @IsString()
   @MinLength(4)
   @MaxLength(64)
-  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toUpperCase() : value))
-  @Matches(/^(LEAD|MKT)-[A-Z0-9-]+$/, {
-    message: 'Search must be an exact CRM Lead ID (e.g. LEAD-0001) or Marketing Reference (e.g. MKT-XXXXXXXX)',
+  @Transform(({ value }) => {
+    if (typeof value !== 'string') return value;
+    const upper = value.trim().toUpperCase();
+    return upper.startsWith('L:') ? upper.slice(2).trim() : upper;
+  })
+  @Matches(/^(?:(?:LEAD|MKT)-[A-Z0-9-]+|\d{13,24})$/, {
+    message: 'Search must be an exact CRM Lead ID (e.g. LEAD-0001), Marketing Reference (e.g. MKT-XXXXXXXX), or Meta Lead ID',
   })
   q: string;
 }

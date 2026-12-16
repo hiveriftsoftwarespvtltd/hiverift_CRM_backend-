@@ -18,7 +18,7 @@ export class RolesGuard implements CanActivate {
     if (!user) throw new ForbiddenException('Access denied');
 
     const userRole = (user.role || '').toLowerCase().trim();
-    if (['admin', 'management', 'super_admin', 'superadmin'].includes(userRole)) {
+    if (['admin', 'super_admin', 'superadmin'].includes(userRole)) {
       return true;
     }
 

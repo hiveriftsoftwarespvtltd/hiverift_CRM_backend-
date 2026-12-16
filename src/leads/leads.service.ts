@@ -818,7 +818,7 @@ export class LeadsService {
     const lead = await this.leadModel.findByIdAndUpdate(
       id,
       { ...payload, $inc: { syncVersion: 1 } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     if (!lead) throw new NotFoundException('Lead not found');
 
@@ -1053,11 +1053,21 @@ export class LeadsService {
         continue;
       }
 
+      const stripMetaPrefix = (val: any): string | undefined => {
+        if (val === undefined || val === null) return undefined;
+        const cleaned = String(val).trim().replace(/^(?:l|c|as|ag|f):/i, '').trim();
+        return cleaned || undefined;
+      };
+      const metaLeadId = stripMetaPrefix(raw.metaLeadId || raw.leadgenId || raw.externalLeadId);
+
       // Check duplicates in DB with regex
       const phoneRegex = new RegExp(cleanPhone);
       const dupQuery: any[] = [{ phone: { $regex: phoneRegex } }, { whatsapp: { $regex: phoneRegex } }];
       if (cleanEmail) {
         dupQuery.push({ email: new RegExp(`^${cleanEmail.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&')}$`, 'i') });
+      }
+      if (metaLeadId) {
+        dupQuery.push({ metaLeadId });
       }
 
       const existingInDb = await this.leadModel.findOne({ $or: dupQuery });
@@ -1103,13 +1113,16 @@ export class LeadsService {
         city,
         requirement,
         source,
+        metaLeadId,
         platform: raw.platform ? String(raw.platform).trim() : undefined,
-        campaignId: raw.campaignId ? String(raw.campaignId).trim() : undefined,
+        campaignId: stripMetaPrefix(raw.campaignId),
         campaignName: raw.campaignName ? String(raw.campaignName).trim() : undefined,
-        adSetId: raw.adSetId ? String(raw.adSetId).trim() : undefined,
+        adSetId: stripMetaPrefix(raw.adSetId),
         adSetName: raw.adSetName ? String(raw.adSetName).trim() : undefined,
-        adId: raw.adId ? String(raw.adId).trim() : undefined,
+        adId: stripMetaPrefix(raw.adId),
         adName: raw.adName ? String(raw.adName).trim() : undefined,
+        formId: stripMetaPrefix(raw.formId),
+        formName: raw.formName ? String(raw.formName).trim() : undefined,
         status,
         statusUpdatedAt: new Date(),
         estimatedValue,

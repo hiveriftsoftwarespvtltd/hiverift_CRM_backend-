@@ -91,7 +91,7 @@ export class PayrollService {
     return this.salaryModel.findOneAndUpdate(
       { employee: employee._id },
       { $set: payload },
-      { new: true, upsert: true },
+      { returnDocument: 'after', upsert: true },
     );
   }
 
@@ -240,7 +240,7 @@ export class PayrollService {
             paymentReference: `SALARY-${run.monthYear}`,
           },
         },
-        { upsert: true, new: true },
+        { upsert: true, returnDocument: 'after' },
       );
     }
 

@@ -295,7 +295,7 @@ export class MonitoringService {
         productivityScore: score,
         topApplications,
       },
-      { upsert: true, new: true },
+      { upsert: true, returnDocument: 'after' },
     );
   }
 

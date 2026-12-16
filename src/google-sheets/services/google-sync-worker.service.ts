@@ -99,7 +99,7 @@ export class GoogleSyncWorkerService implements OnModuleInit, OnModuleDestroy {
               workerLockedUntil: lockUntil,
             },
           },
-          { new: true, sort: { createdAt: 1 } },
+          { returnDocument: 'after', sort: { createdAt: 1 } },
         );
 
         if (!nextEvt) break;

@@ -12,6 +12,8 @@ import {
   normalizeWebsite,
   parseSheetDate,
   coerceLeadStatus,
+  coerceLeadSource,
+  stripMetaTrackingPrefix,
   serializeLeadFieldForSheet,
 } from './utils/lead-field-normalizer.util';
 import { generateGoogleAppsScriptCode } from './utils/google-apps-script.generator';
@@ -238,6 +240,28 @@ describe('Google Sheets Two-Way Synchronization (Phases 1–4)', () => {
       expect(serializeLeadFieldForSheet(lead, 'crm_lead_id')).toBe('LEAD-0042');
       expect(serializeLeadFieldForSheet(lead, 'status')).toBe('archived');
       expect(serializeLeadFieldForSheet(lead, 'notes')).toBe('Interested in package');
+    });
+
+    it('strips Meta Instant Form prefixes (l:, c:, as:, ag:, f:) and infers ig/fb sources', () => {
+      expect(stripMetaTrackingPrefix('l:1827947005130490')).toBe('1827947005130490');
+      expect(stripMetaTrackingPrefix('c:120256278600200368')).toBe('120256278600200368');
+      expect(stripMetaTrackingPrefix('as:120256278600')).toBe('120256278600');
+      expect(stripMetaTrackingPrefix('ag:120256278601')).toBe('120256278601');
+      expect(stripMetaTrackingPrefix('f:186381442481')).toBe('186381442481');
+      expect(coerceLeadSource('ig')).toBe('META');
+      expect(coerceLeadSource('fb')).toBe('META');
+
+      const mapRes = new GoogleSpreadsheetsService({} as any, {} as any).validateMappingConfig(
+        [
+          { crmField: 'crm_lead_id', sheetColumn: 'crm_lead_id' },
+          { crmField: 'name', sheetColumn: 'full_name' },
+          { crmField: 'phone', sheetColumn: 'phone_number' },
+          { crmField: 'metaLeadId', sheetColumn: 'id' },
+          { crmField: 'campaignId', sheetColumn: 'campaign_id' },
+        ],
+        ['crm_lead_id', 'full_name', 'phone_number', 'id', 'campaign_id'],
+      );
+      expect(mapRes.valid).toBe(true);
     });
 
     it('generates Google Apps Script with installable trigger & batch support', () => {

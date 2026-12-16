@@ -10,6 +10,7 @@ export const MARKETING_PUBLIC_FIELDS = [
   'marketing_reference',
   'source',
   'platform',
+  'platform_lead_id',
   'campaign_id',
   'campaign_name',
   'adset_id',
@@ -27,6 +28,7 @@ export interface MarketingLeadPublicRecord {
   marketing_reference: string;
   source: string;
   platform: string;
+  platform_lead_id: string | null;
   campaign_id: string | null;
   campaign_name: string | null;
   adset_id: string | null;
@@ -45,6 +47,7 @@ export function serializeMarketingTrackingRecord(doc: any): MarketingLeadPublicR
     marketing_reference: doc?.marketing_reference ?? '',
     source: doc?.source ?? 'other',
     platform: doc?.platform ?? 'unknown',
+    platform_lead_id: doc?.platform_lead_id ?? null,
     campaign_id: doc?.campaign_id ?? null,
     campaign_name: doc?.campaign_name ?? null,
     adset_id: doc?.adset_id ?? null,

@@ -89,7 +89,7 @@ export class WhatsappOptoutService {
             : {}),
         },
       },
-      { upsert: true, new: true },
+      { upsert: true, returnDocument: 'after' },
     );
 
     // Sync suppression into whatsapp_imported_leads collection

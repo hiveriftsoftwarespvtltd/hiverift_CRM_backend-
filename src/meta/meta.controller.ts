@@ -30,6 +30,22 @@ export class MetaController {
     @InjectModel(Lead.name) private readonly leadModel: Model<LeadDocument>,
   ) { }
 
+  private assertLeadChatAccess(lead: LeadDocument | null, user: any, action = 'access messages for'): void {
+    if (!lead || !user) return;
+    const userRole = (user?.role || '').toLowerCase().trim();
+    const isPrivileged =
+      ['admin', 'management', 'superadmin', 'super_admin'].includes(userRole) ||
+      Boolean(user?.isDepartmentHead);
+    if (isPrivileged) return;
+
+    const uId = user._id ? user._id.toString() : user.id;
+    const assignedStr = lead.assignedTo ? lead.assignedTo.toString() : '';
+    const createdStr = lead.createdBy ? lead.createdBy.toString() : '';
+    if (assignedStr !== uId && createdStr !== uId) {
+      throw new UnauthorizedException(`You do not have permission to ${action} this lead.`);
+    }
+  }
+
   /**
    * GET /api/v1/meta/webhook
    * Meta Webhook Verification Endpoint used during Meta App Setup.
@@ -134,13 +150,6 @@ export class MetaController {
     }
 
     const user = req.user;
-    const userRole = (user?.role || '').toLowerCase();
-    const isAdminOrManagement =
-      userRole === 'admin' ||
-      userRole === 'management' ||
-      userRole === 'superadmin' ||
-      userRole === 'super_admin';
-
     const targetLeadId = dto.leadId || dto.conversation_id;
     let targetLead: LeadDocument | null = null;
 
@@ -163,16 +172,7 @@ export class MetaController {
     }
 
     // Security role check: Sales users can only send messages to leads assigned to them or created by them
-    if (!isAdminOrManagement && targetLead && user) {
-      const uId = user._id ? user._id.toString() : user.id;
-      const assignedStr = targetLead.assignedTo ? targetLead.assignedTo.toString() : '';
-      const createdStr = targetLead.createdBy ? targetLead.createdBy.toString() : '';
-      const isOwnerOrAssigned = assignedStr === uId || createdStr === uId;
-
-      if (!isOwnerOrAssigned) {
-        throw new UnauthorizedException('You do not have permission to send messages to this lead.');
-      }
-    }
+    this.assertLeadChatAccess(targetLead, user, 'send messages to');
 
     // 1. Call Meta WhatsApp Cloud API via MetaService
     let sendResult: { success: boolean; whatsappMessageId?: string; mediaId?: string; error?: string };
@@ -249,13 +249,6 @@ export class MetaController {
     }
 
     const user = req.user;
-    const userRole = (user?.role || '').toLowerCase();
-    const isAdminOrManagement =
-      userRole === 'admin' ||
-      userRole === 'management' ||
-      userRole === 'superadmin' ||
-      userRole === 'super_admin';
-
     const targetLeadId = dto.leadId || dto.conversation_id;
     let targetLead: LeadDocument | null = null;
 
@@ -278,16 +271,7 @@ export class MetaController {
     }
 
     // Security role check: Sales users can only message assigned/created leads
-    if (!isAdminOrManagement && targetLead && user) {
-      const uId = user._id ? user._id.toString() : user.id;
-      const assignedStr = targetLead.assignedTo ? targetLead.assignedTo.toString() : '';
-      const createdStr = targetLead.createdBy ? targetLead.createdBy.toString() : '';
-      const isOwnerOrAssigned = assignedStr === uId || createdStr === uId;
-
-      if (!isOwnerOrAssigned) {
-        throw new UnauthorizedException('You do not have permission to send messages to this lead.');
-      }
-    }
+    this.assertLeadChatAccess(targetLead, user, 'send messages to');
 
     // Call Meta Service to send the template message
     const sendResult = await this.metaService.sendWhatsAppTemplateMessage(
@@ -459,6 +443,7 @@ export class MetaController {
     if (!lead) {
       throw new BadRequestException('Lead not found');
     }
+    this.assertLeadChatAccess(lead, req.user, 'delete messages for');
 
     if (!lead.messages || lead.messages.length === 0) {
       return { success: true, message: 'No messages to delete' };
@@ -504,6 +489,7 @@ export class MetaController {
     if (!lead) {
       throw new BadRequestException('Lead not found');
     }
+    this.assertLeadChatAccess(lead, req.user, 'clear chat history for');
 
     const clearedCount = lead.messages ? lead.messages.length : 0;
     lead.messages = [];

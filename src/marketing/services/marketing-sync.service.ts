@@ -16,6 +16,8 @@ const SAFE_LEAD_PROJECTION = {
   _id: 1,
   leadId: 1,
   marketingReference: 1,
+  metaLeadId: 1,
+  googleLeadId: 1,
   source: 1,
   platform: 1,
   campaignId: 1,
@@ -72,7 +74,7 @@ export class MarketingSyncService {
               ],
             },
             { $set: { marketingReference: candidate } },
-            { new: true, projection: { marketingReference: 1 } },
+            { returnDocument: 'after', projection: { marketingReference: 1 } },
           )
           .lean();
 
@@ -175,11 +177,12 @@ export class MarketingSyncService {
       marketing_reference: marketingRef,
       source: normalizedSource,
       platform: rawPlatform,
-      campaign_id: safeLead.campaignId || undefined,
+      platform_lead_id: this.normalizeExternalId(safeLead.metaLeadId || safeLead.googleLeadId, /^l:/i),
+      campaign_id: this.normalizeExternalId(safeLead.campaignId, /^c:/i),
       campaign_name: safeLead.campaignName || safeLead.utmCampaign || undefined,
-      adset_id: safeLead.adSetId || undefined,
+      adset_id: this.normalizeExternalId(safeLead.adSetId, /^as:/i),
       adset_name: safeLead.adSetName || undefined,
-      ad_id: safeLead.adId || undefined,
+      ad_id: this.normalizeExternalId(safeLead.adId, /^ag:/i),
       ad_name: safeLead.adName || safeLead.utmContent || undefined,
       utm_source: safeLead.utmSource || undefined,
       utm_medium: safeLead.utmMedium || undefined,
@@ -195,13 +198,163 @@ export class MarketingSyncService {
       last_synced_at: now,
     };
 
+    return this.upsertTrackingDocument(updateDoc);
+  }
+
+  private normalizeExternalId(
+    raw: any,
+    prefixPattern = /^(?:l|c|as|ag|f):/i,
+  ): string | undefined {
+    if (raw === undefined || raw === null) return undefined;
+    const cleaned = String(raw).trim().replace(prefixPattern, '').trim();
+    return cleaned || undefined;
+  }
+
+  private async upsertTrackingDocument(
+    updateDoc: Record<string, any>,
+  ): Promise<MarketingLeadTrackingDocument | null> {
+    try {
+      return await this.trackingModel
+        .findOneAndUpdate(
+          { crm_lead_object_id: updateDoc.crm_lead_object_id },
+          { $set: updateDoc },
+          { upsert: true, returnDocument: 'after' },
+        )
+        .lean();
+    } catch (err: any) {
+      if (err?.code !== 11000) {
+        throw err;
+      }
+      return this.recoverTrackingDuplicateKey(updateDoc, err);
+    }
+  }
+
+  private async recoverTrackingDuplicateKey(
+    updateDoc: Record<string, any>,
+    err: any,
+  ): Promise<MarketingLeadTrackingDocument | null> {
+    const keyPattern = err?.keyPattern || {};
+    const errMsg = String(err?.message || '');
+
+    if (keyPattern.crm_lead_id || errMsg.includes('crm_lead_id')) {
+      return this.resolveCrmLeadIdCollision(updateDoc);
+    }
+
+    if (keyPattern.marketing_reference || errMsg.includes('marketing_reference')) {
+      return this.resolveMarketingReferenceCollision(updateDoc, err);
+    }
+
+    // Concurrent upsert race on crm_lead_object_id: retry update without upsert
     return this.trackingModel
       .findOneAndUpdate(
         { crm_lead_object_id: updateDoc.crm_lead_object_id },
         { $set: updateDoc },
-        { upsert: true, new: true },
+        { upsert: false, returnDocument: 'after' },
       )
       .lean();
+  }
+
+  private async resolveCrmLeadIdCollision(
+    updateDoc: Record<string, any>,
+  ): Promise<MarketingLeadTrackingDocument | null> {
+    const existingByLeadId: any = await this.trackingModel
+      .findOne({ crm_lead_id: updateDoc.crm_lead_id })
+      .lean();
+
+    if (!existingByLeadId) {
+      return this.trackingModel
+        .findOneAndUpdate(
+          { crm_lead_object_id: updateDoc.crm_lead_object_id },
+          { $set: updateDoc },
+          { upsert: true, returnDocument: 'after' },
+        )
+        .lean();
+    }
+
+    if (String(existingByLeadId.crm_lead_object_id) === String(updateDoc.crm_lead_object_id)) {
+      return this.trackingModel
+        .findByIdAndUpdate(
+          existingByLeadId._id,
+          { $set: updateDoc },
+          { returnDocument: 'after' },
+        )
+        .lean();
+    }
+
+    const oldLead: any = await this.leadModel
+      .findById(existingByLeadId.crm_lead_object_id, { _id: 1, isArchived: 1, leadId: 1 })
+      .lean();
+
+    const shouldReplaceOld =
+      !oldLead ||
+      Boolean(existingByLeadId.is_deleted) ||
+      (Boolean(oldLead.isArchived) && !updateDoc.is_archived);
+
+    if (!shouldReplaceOld) {
+      this.logger.warn(
+        `Duplicate active CRM leadId "${updateDoc.crm_lead_id}" across Lead docs (keeping ${existingByLeadId.crm_lead_object_id}, skipping ${updateDoc.crm_lead_object_id})`,
+      );
+      return existingByLeadId;
+    }
+
+    // Remove any stale tracking row for this new object ID before relinking the orphan row
+    await this.trackingModel.deleteOne({
+      crm_lead_object_id: updateDoc.crm_lead_object_id,
+      _id: { $ne: existingByLeadId._id },
+    });
+
+    try {
+      return await this.trackingModel
+        .findByIdAndUpdate(
+          existingByLeadId._id,
+          { $set: updateDoc },
+          { returnDocument: 'after' },
+        )
+        .lean();
+    } catch (innerErr: any) {
+      if (innerErr?.code === 11000 && String(innerErr?.message || '').includes('marketing_reference')) {
+        return this.trackingModel
+          .findByIdAndUpdate(
+            existingByLeadId._id,
+            { $set: { ...updateDoc, marketing_reference: existingByLeadId.marketing_reference } },
+            { returnDocument: 'after' },
+          )
+          .lean();
+      }
+      throw innerErr;
+    }
+  }
+
+  private async resolveMarketingReferenceCollision(
+    updateDoc: Record<string, any>,
+    originalErr: any,
+  ): Promise<MarketingLeadTrackingDocument | null> {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const freshRef = generateOpaqueMarketingReference();
+      const refTaken = await this.trackingModel.exists({ marketing_reference: freshRef });
+      if (refTaken) continue;
+
+      await this.leadModel.updateOne(
+        { _id: updateDoc.crm_lead_object_id },
+        { $set: { marketingReference: freshRef } },
+      );
+
+      try {
+        return await this.trackingModel
+          .findOneAndUpdate(
+            { crm_lead_object_id: updateDoc.crm_lead_object_id },
+            { $set: { ...updateDoc, marketing_reference: freshRef } },
+            { upsert: true, returnDocument: 'after' },
+          )
+          .lean();
+      } catch (retryErr: any) {
+        if (retryErr?.code === 11000 && String(retryErr?.message || '').includes('marketing_reference')) {
+          continue;
+        }
+        throw retryErr;
+      }
+    }
+    throw originalErr;
   }
 
   async markDeletedMany(ids: Types.ObjectId[]): Promise<number> {
@@ -237,12 +390,7 @@ export class MarketingSyncService {
       .sort({ createdAt: 1 })
       .lean();
 
-    for (const lead of leads) {
-      await this.upsertFromSafeLeadProjection(lead);
-      synced++;
-    }
-
-    // Check for orphaned tracking documents if running full/startup reconciliation or hourly sweep
+    // Mark deleted CRM leads first on full reconciliation so freed crm_lead_id slots can be reclaimed
     if (!since) {
       const activeLeadIds = new Set(leads.map((l: any) => String(l._id)));
       const tracked = await this.trackingModel
@@ -254,6 +402,17 @@ export class MarketingSyncService {
 
       if (missingIds.length > 0) {
         deleted = await this.markDeletedMany(missingIds);
+      }
+    }
+
+    for (const lead of leads) {
+      try {
+        await this.upsertFromSafeLeadProjection(lead);
+        synced++;
+      } catch (err: any) {
+        this.logger.warn(
+          `Skipped marketing sync for lead=${lead?.leadId || lead?._id}: ${err?.message || err}`,
+        );
       }
     }
 

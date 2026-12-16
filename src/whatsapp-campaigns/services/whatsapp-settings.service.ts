@@ -75,7 +75,7 @@ export class WhatsappSettingsService {
     const setting = await this.settingModel.findOneAndUpdate(
       {},
       { $set: updateData },
-      { upsert: true, new: true },
+      { upsert: true, returnDocument: 'after' },
     );
 
     return this.getSettings();

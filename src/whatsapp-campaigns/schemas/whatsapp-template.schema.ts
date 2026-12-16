@@ -13,6 +13,8 @@ export enum TemplateStatus {
   APPROVED = 'APPROVED',
   PENDING = 'PENDING',
   REJECTED = 'REJECTED',
+  PAUSED = 'PAUSED',
+  DISABLED = 'DISABLED',
   DRAFT = 'DRAFT',
 }
 
@@ -32,7 +34,7 @@ export const TemplateButtonSchema = SchemaFactory.createForClass(TemplateButton)
 
 @Schema({ collection: 'whatsapp_templates', timestamps: true })
 export class WhatsappTemplate {
-  @Prop({ required: true, trim: true, unique: true })
+  @Prop({ required: true, trim: true })
   name: string; // e.g. "order_notification", "customer_welcome"
 
   @Prop({ required: true, trim: true })
@@ -44,7 +46,7 @@ export class WhatsappTemplate {
   @Prop({ default: 'en', trim: true })
   language: string; // 'en', 'en_US', 'hi'
 
-  @Prop({ default: 'NONE', enum: ['NONE', 'TEXT', 'IMAGE', 'DOCUMENT'] })
+  @Prop({ default: 'NONE', enum: ['NONE', 'TEXT', 'IMAGE', 'VIDEO', 'DOCUMENT', 'LOCATION'] })
   headerType: string;
 
   @Prop({ trim: true })
@@ -62,7 +64,7 @@ export class WhatsappTemplate {
   @Prop({ type: [String], default: [] })
   variables: string[]; // ['name', 'company', 'service', etc.]
 
-  @Prop({ default: TemplateStatus.APPROVED, enum: Object.values(TemplateStatus) })
+  @Prop({ default: TemplateStatus.DRAFT, enum: Object.values(TemplateStatus) })
   status: string;
 
   @Prop({ trim: true })
@@ -76,4 +78,35 @@ export class WhatsappTemplate {
 }
 
 export const WhatsappTemplateSchema = SchemaFactory.createForClass(WhatsappTemplate);
+WhatsappTemplateSchema.index({ name: 1, language: 1 }, { unique: true });
 WhatsappTemplateSchema.index({ status: 1, isActive: 1 });
+
+/**
+ * Extracts unique 1-based placeholder indices (e.g. {{1}}, {{2}}) sorted numerically.
+ */
+export function extractPlaceholderIndices(text?: string): number[] {
+  if (!text) return [];
+  return Array.from(
+    new Set((text.match(/\{\{(\d+)\}\}/g) || []).map((m) => parseInt(m.replace(/\D/g, ''), 10))),
+  )
+    .filter((n) => !isNaN(n) && n > 0)
+    .sort((a, b) => a - b);
+}
+
+/**
+ * Builds a Meta template header component when headerType is TEXT with {{N}} placeholders.
+ */
+export function buildTextHeaderComponent(
+  template: { headerType?: string; headerText?: string } | null | undefined,
+  resolveParam: (idx: number) => string,
+): { type: 'header'; parameters: Array<{ type: 'text'; text: string }> } | null {
+  if (template?.headerType !== 'TEXT' || typeof template?.headerText !== 'string') {
+    return null;
+  }
+  const indices = extractPlaceholderIndices(template.headerText);
+  if (indices.length === 0) return null;
+  return {
+    type: 'header',
+    parameters: indices.map((idx) => ({ type: 'text', text: resolveParam(idx) })),
+  };
+}

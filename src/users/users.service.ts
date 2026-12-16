@@ -14,7 +14,7 @@ export class UsersService {
     @InjectModel(User.name) private userModel: Model<UserDocument>,
     @InjectModel(Task.name) private taskModel: Model<TaskDocument>,
     @InjectModel(Leave.name) private leaveModel: Model<LeaveDocument>,
-  ) {}
+  ) { }
 
   async create(createUserDto: CreateUserDto): Promise<UserDocument> {
     const existing = await this.userModel.findOne({ email: createUserDto.email.toLowerCase().trim() });
@@ -67,6 +67,7 @@ export class UsersService {
   }
 
   async findOne(id: string): Promise<UserDocument> {
+    if (!Types.ObjectId.isValid(id)) throw new BadRequestException('Invalid user ID');
     const user = await this.userModel
       .findById(id)
       .populate('reportingTo', 'name email role designation isDepartmentHead')
@@ -82,6 +83,7 @@ export class UsersService {
   }
 
   async findByRefreshToken(id: string, refreshToken: string): Promise<UserDocument | null> {
+    if (!id || !Types.ObjectId.isValid(id) || !refreshToken) return null;
     const user = await this.userModel.findById(id).select('+refreshToken');
     if (!user || !user.refreshToken) return null;
     const isMatch = await bcrypt.compare(refreshToken, user.refreshToken);
@@ -89,6 +91,7 @@ export class UsersService {
   }
 
   async updateRefreshToken(id: string, refreshToken: string | null): Promise<void> {
+    if (!id || !Types.ObjectId.isValid(id)) return;
     if (refreshToken) {
       const hashed = await bcrypt.hash(refreshToken, 10);
       await this.userModel.findByIdAndUpdate(id, { refreshToken: hashed });
@@ -98,7 +101,9 @@ export class UsersService {
   }
 
   async update(id: string, updateUserDto: UpdateUserDto): Promise<UserDocument> {
+    if (!Types.ObjectId.isValid(id)) throw new BadRequestException('Invalid user ID');
     const payload: any = { ...updateUserDto };
+    delete payload.refreshToken;
     if (payload.email) {
       payload.email = payload.email.toLowerCase().trim();
       const existing = await this.userModel.findOne({
@@ -114,10 +119,14 @@ export class UsersService {
     } else {
       delete payload.password;
     }
-    if (payload.reportingTo && Types.ObjectId.isValid(payload.reportingTo)) {
-      payload.reportingTo = new Types.ObjectId(payload.reportingTo);
-    } else if (payload.reportingTo === '' || payload.reportingTo === null) {
-      payload.reportingTo = null;
+    if (payload.reportingTo !== undefined) {
+      if (payload.reportingTo === '' || payload.reportingTo === null) {
+        payload.reportingTo = null;
+      } else if (Types.ObjectId.isValid(payload.reportingTo)) {
+        payload.reportingTo = new Types.ObjectId(payload.reportingTo);
+      } else {
+        throw new BadRequestException('Invalid reportingTo user ID');
+      }
     }
     if (typeof payload.skills === 'string') {
       payload.skills = payload.skills.split(',').map((s: string) => s.trim()).filter(Boolean);
@@ -132,8 +141,11 @@ export class UsersService {
         { $unset: { assignedTo: 1 } },
       );
     }
+    const updateQuery: Record<string, any> = payload.isActive === false
+      ? { $set: payload, $unset: { refreshToken: 1 } }
+      : payload;
     const user = await this.userModel
-      .findByIdAndUpdate(id, payload, { new: true })
+      .findByIdAndUpdate(id, updateQuery, { returnDocument: 'after' })
       .populate('reportingTo', 'name email role designation isDepartmentHead')
       .select('-password -refreshToken');
     if (!user) throw new NotFoundException('User not found');
@@ -141,16 +153,18 @@ export class UsersService {
   }
 
   async resetPassword(id: string, newPass: string): Promise<{ success: boolean; message: string }> {
+    if (!Types.ObjectId.isValid(id)) throw new BadRequestException('Invalid user ID');
     if (!newPass || typeof newPass !== 'string' || newPass.trim().length < 6) {
       throw new BadRequestException('Password must be at least 6 characters');
     }
     const hashed = await bcrypt.hash(newPass.trim(), 12);
-    const user = await this.userModel.findByIdAndUpdate(id, { password: hashed }, { new: true });
+    const user = await this.userModel.findByIdAndUpdate(id, { password: hashed }, { returnDocument: 'after' });
     if (!user) throw new NotFoundException('User not found');
     return { success: true, message: `Password for ${user.name} (${user.email}) updated successfully` };
   }
 
   async remove(id: string): Promise<void> {
+    if (!Types.ObjectId.isValid(id)) throw new BadRequestException('Invalid user ID');
     // 1. Unassign non-completed tasks so company-wide capacity auto-recalculates immediately
     await this.taskModel.updateMany(
       { assignedTo: new Types.ObjectId(id), status: { $nin: ['DONE', 'COMPLETED', 'CANCELLED'] } },

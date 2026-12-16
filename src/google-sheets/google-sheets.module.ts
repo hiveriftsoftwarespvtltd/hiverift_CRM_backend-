@@ -33,11 +33,13 @@ import {
 import { Lead, LeadSchema } from '../leads/schemas/lead.schema';
 import { User, UserSchema } from '../users/schemas/user.schema';
 import { AuditModule } from '../audit/audit.module';
+import { MarketingModule } from '../marketing/marketing.module';
 
 @Module({
   imports: [
     ConfigModule,
     AuditModule,
+    MarketingModule,
     MongooseModule.forFeature([
       { name: GoogleConnection.name, schema: GoogleConnectionSchema },
       { name: GoogleLinkedSpreadsheet.name, schema: GoogleLinkedSpreadsheetSchema },

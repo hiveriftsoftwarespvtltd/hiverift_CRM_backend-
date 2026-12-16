@@ -129,7 +129,7 @@ export class ClientsService {
   }
 
   async update(id: string, dto: any): Promise<ClientDocument> {
-    const client = await this.clientModel.findByIdAndUpdate(id, dto, { new: true });
+    const client = await this.clientModel.findByIdAndUpdate(id, dto, { returnDocument: 'after' });
     if (!client) throw new NotFoundException('Client not found');
     return client;
   }

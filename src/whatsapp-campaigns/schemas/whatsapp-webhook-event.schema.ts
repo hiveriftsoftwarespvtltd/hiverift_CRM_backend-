@@ -29,4 +29,6 @@ export class WhatsappWebhookEvent {
 
 export const WhatsappWebhookEventSchema = SchemaFactory.createForClass(WhatsappWebhookEvent);
 
+
+
 WhatsappWebhookEventSchema.index({ whatsappMessageId: 1, eventType: 1 });

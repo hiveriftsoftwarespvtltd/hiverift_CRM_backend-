@@ -26,6 +26,9 @@ export class MarketingLeadTracking {
   platform: string;
 
   @Prop({ trim: true, index: true })
+  platform_lead_id?: string;
+
+  @Prop({ trim: true, index: true })
   campaign_id?: string;
 
   @Prop({ trim: true })

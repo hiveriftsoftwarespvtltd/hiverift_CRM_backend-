@@ -289,7 +289,7 @@ export class GoogleOAuthService {
       const saved = await this.connectionModel.findOneAndUpdate(
         { userId: userObjId, googleAccountEmail: profile.email.toLowerCase() },
         { $set: updateFields },
-        { upsert: true, new: true },
+        { upsert: true, returnDocument: 'after' },
       );
 
       if (this.auditService) {

@@ -57,7 +57,7 @@ export class ServicePackagesService {
   }
 
   async update(id: string, dto: UpdateServicePackageDto): Promise<ServicePackageDocument> {
-    const pkg = await this.packageModel.findByIdAndUpdate(id, dto, { new: true });
+    const pkg = await this.packageModel.findByIdAndUpdate(id, dto, { returnDocument: 'after' });
     if (!pkg) throw new NotFoundException('Service package not found');
     return pkg;
   }

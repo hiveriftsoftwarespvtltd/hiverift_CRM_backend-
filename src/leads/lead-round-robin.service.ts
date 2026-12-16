@@ -46,7 +46,7 @@ export class LeadRoundRobinService {
         .findOneAndUpdate(
           { key: 'default' },
           { $inc: { assignmentCount: 1 } },
-          { upsert: true, new: true },
+          { upsert: true, returnDocument: 'after' },
         )
         .lean()
         .exec();

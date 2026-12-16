@@ -12,6 +12,8 @@ import {
   UseInterceptors,
   Res,
   Headers,
+  Optional,
+  Logger,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
@@ -26,6 +28,7 @@ import { WhatsappTemplatesService } from './services/whatsapp-templates.service'
 import { WhatsappCampaignsService } from './services/whatsapp-campaigns.service';
 import { WhatsappSettingsService } from './services/whatsapp-settings.service';
 import { WhatsappOptoutService } from './services/whatsapp-optout.service';
+import { WhatsappInboxService } from './services/whatsapp-inbox.service';
 import { CreateImportedLeadDto, UpdateImportedLeadDto } from './dto/imported-lead.dto';
 import { CreateTemplateDto, UpdateTemplateDto } from './dto/template.dto';
 import { CreateCampaignDto } from './dto/campaign.dto';
@@ -33,12 +36,15 @@ import { CreateCampaignDto } from './dto/campaign.dto';
 @Controller('whatsapp-campaigns')
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class WhatsappCampaignsController {
+  private readonly logger = new Logger(WhatsappCampaignsController.name);
+
   constructor(
     private readonly leadsService: WhatsappLeadsService,
     private readonly templatesService: WhatsappTemplatesService,
     private readonly campaignsService: WhatsappCampaignsService,
     private readonly settingsService: WhatsappSettingsService,
     private readonly optoutService: WhatsappOptoutService,
+    @Optional() private readonly whatsappInboxService?: WhatsappInboxService,
   ) {}
 
   // ==========================================
@@ -372,13 +378,18 @@ export class WhatsappCampaignsController {
   // ==========================================
   @Get('webhook')
   @Public()
-  verifyWebhook(
+  async verifyWebhook(
     @Query('hub.mode') mode: string,
     @Query('hub.verify_token') token: string,
     @Query('hub.challenge') challenge: string,
     @Res() res: Response,
   ) {
-    const configuredToken = process.env.META_WEBHOOK_VERIFY_TOKEN || 'hivecrm_webhook_2026_secure';
+    const settings = await this.settingsService.getSettings();
+    const configuredToken =
+      settings?.webhookVerifyToken ||
+      process.env.META_VERIFY_TOKEN ||
+      process.env.META_WEBHOOK_VERIFY_TOKEN ||
+      'hivecrm_webhook_2026_secure';
     if (mode === 'subscribe' && token === configuredToken) {
       return res.status(200).send(challenge);
     }
@@ -391,24 +402,43 @@ export class WhatsappCampaignsController {
     res.status(200).send('EVENT_RECEIVED'); // Immediate 200 ack to Meta
 
     try {
-      for (const entry of payload.entry || []) {
-        for (const change of entry.changes || []) {
+      for (const entry of payload?.entry || []) {
+        for (const change of entry?.changes || []) {
           if (change.field === 'messages' && change.value) {
-            const statuses = change.value.statuses || [];
+            const val = change.value;
+            const contacts = Array.isArray(val.contacts) ? val.contacts : [];
+            const messages = Array.isArray(val.messages) ? val.messages : [];
+            const statuses = Array.isArray(val.statuses) ? val.statuses : [];
+
             for (const st of statuses) {
               const wamid = st.id;
               const status = st.status; // sent, delivered, read, failed
-              const timestamp = st.timestamp;
-              const errors = st.errors;
               if (wamid && status) {
-                await this.campaignsService.handleWebhookStatus(wamid, status, timestamp, errors);
+                await this.campaignsService
+                  .handleWebhookStatus(wamid, status, st.timestamp, st.errors)
+                  .catch((err) => this.logger.warn(`Campaign webhook status warning: ${err?.message}`));
+                if (this.whatsappInboxService) {
+                  await this.whatsappInboxService
+                    .handleStatusUpdate(st)
+                    .catch((err) => this.logger.warn(`Inbox webhook status warning: ${err?.message}`));
+                }
+              }
+            }
+
+            if (this.whatsappInboxService) {
+              for (let i = 0; i < messages.length; i++) {
+                const msg = messages[i];
+                const contact = contacts.find((ct: any) => ct.wa_id === msg.from) || contacts[i] || contacts[0] || {};
+                await this.whatsappInboxService
+                  .handleIncomingMessage(contact, msg, val)
+                  .catch((err) => this.logger.warn(`Inbox incoming webhook warning: ${err?.message}`));
               }
             }
           }
         }
       }
     } catch (e: any) {
-      // Background error handled silently
+      this.logger.warn(`WhatsApp webhook background error: ${e?.message}`);
     }
   }
 }

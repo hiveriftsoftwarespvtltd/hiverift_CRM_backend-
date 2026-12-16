@@ -83,11 +83,4 @@ export class UpdateTemplateDto {
   @IsOptional()
   @IsArray()
   variables?: string[];
-
-  @IsOptional()
-  @IsEnum(TemplateStatus)
-  status?: string;
-
-  @IsOptional()
-  isActive?: boolean;
 }

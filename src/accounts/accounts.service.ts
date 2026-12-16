@@ -112,7 +112,7 @@ export class AccountsService implements OnModuleInit {
     if (dto.openingBalance !== undefined) {
       updateData.openingBalance = Number(dto.openingBalance) || 0;
     }
-    const acc = await this.accountModel.findByIdAndUpdate(id, updateData, { new: true });
+    const acc = await this.accountModel.findByIdAndUpdate(id, updateData, { returnDocument: 'after' });
     if (!acc) throw new NotFoundException('Account not found');
     return acc;
   }

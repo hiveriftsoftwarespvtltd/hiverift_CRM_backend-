@@ -42,6 +42,7 @@ import {
 import { GoogleOAuthService } from './google-oauth.service';
 import { GoogleSpreadsheetsService } from './google-spreadsheets.service';
 import { AuditService } from '../../audit/audit.service';
+import { MarketingSyncService } from '../../marketing/services/marketing-sync.service';
 import {
   normalizePhoneNumber,
   normalizeEmail,
@@ -49,6 +50,7 @@ import {
   parseSheetDate,
   coerceLeadStatus,
   coerceLeadSource,
+  stripMetaTrackingPrefix,
   serializeLeadFieldForSheet,
 } from '../utils/lead-field-normalizer.util';
 import { generateGoogleAppsScriptCode } from '../utils/google-apps-script.generator';
@@ -78,6 +80,7 @@ export class GoogleSyncService {
     private readonly spreadsheetsService: GoogleSpreadsheetsService,
     private readonly configService: ConfigService,
     @Optional() private readonly auditService?: AuditService,
+    @Optional() private readonly marketingSyncService?: MarketingSyncService,
   ) {}
 
   private columnIndexToLetter(index: number): string {
@@ -428,7 +431,7 @@ export class GoogleSyncService {
             archivedStatus: (lead as any).isArchived ? 'archived' : 'active',
           },
         },
-        { upsert: true, new: true },
+        { upsert: true, returnDocument: 'after' },
       );
 
       event.status = SyncEventStatus.SUCCESS;
@@ -739,6 +742,33 @@ export class GoogleSyncService {
         if (st) cleaned.status = st;
       }
 
+      // Meta / Google Ad attribution & external Lead ID normalization
+      const metaLeadIdClean = stripMetaTrackingPrefix(mappedRaw.metaLeadId);
+      if (metaLeadIdClean) cleaned.metaLeadId = metaLeadIdClean;
+      if (mappedRaw.platform !== undefined && String(mappedRaw.platform).trim()) {
+        cleaned.platform = String(mappedRaw.platform).trim();
+      }
+      const campaignIdClean = stripMetaTrackingPrefix(mappedRaw.campaignId);
+      if (campaignIdClean) cleaned.campaignId = campaignIdClean;
+      if (mappedRaw.campaignName !== undefined && String(mappedRaw.campaignName).trim()) {
+        cleaned.campaignName = String(mappedRaw.campaignName).trim();
+      }
+      const adSetIdClean = stripMetaTrackingPrefix(mappedRaw.adSetId);
+      if (adSetIdClean) cleaned.adSetId = adSetIdClean;
+      if (mappedRaw.adSetName !== undefined && String(mappedRaw.adSetName).trim()) {
+        cleaned.adSetName = String(mappedRaw.adSetName).trim();
+      }
+      const adIdClean = stripMetaTrackingPrefix(mappedRaw.adId);
+      if (adIdClean) cleaned.adId = adIdClean;
+      if (mappedRaw.adName !== undefined && String(mappedRaw.adName).trim()) {
+        cleaned.adName = String(mappedRaw.adName).trim();
+      }
+      const formIdClean = stripMetaTrackingPrefix(mappedRaw.formId);
+      if (formIdClean) cleaned.formId = formIdClean;
+      if (mappedRaw.formName !== undefined && String(mappedRaw.formName).trim()) {
+        cleaned.formName = String(mappedRaw.formName).trim();
+      }
+
       // Resolve assignedTo (by email or exact user name)
       if (mappedRaw.assignedTo !== undefined && String(mappedRaw.assignedTo).trim()) {
         const rawAssignee = String(mappedRaw.assignedTo).trim();
@@ -868,10 +898,24 @@ export class GoogleSyncService {
             );
           }
         }
+        if (updatesToApply.metaLeadId) {
+          const dupMeta = await this.leadModel.findOne({
+            _id: { $ne: existingLead._id },
+            metaLeadId: updatesToApply.metaLeadId,
+          });
+          if (dupMeta) {
+            throw new Error(
+              `Duplicate External/Meta Lead ID ${updatesToApply.metaLeadId} already belongs to ${dupMeta.leadId}`,
+            );
+          }
+        }
 
         Object.assign(existingLead, updatesToApply);
         existingLead.syncVersion = ((existingLead as any).syncVersion || 1) + 1;
         await existingLead.save();
+        if (Object.keys(updatesToApply).length > 0) {
+          this.marketingSyncService?.enqueueSync(existingLead);
+        }
 
         // Update locator + synced baseline (loop prevention: echo back to originating sheet skipped)
         const newSnapshot: Record<string, string> = {};
@@ -953,10 +997,13 @@ export class GoogleSyncService {
       if (cleaned.email) {
         dupConditions.push({ email: cleaned.email });
       }
+      if (cleaned.metaLeadId) {
+        dupConditions.push({ metaLeadId: cleaned.metaLeadId });
+      }
       const existingDup = await this.leadModel.findOne({ $or: dupConditions }).lean();
       if (existingDup) {
         throw new Error(
-          `Duplicate lead detected: phone/email already exists in ${existingDup.leadId} (${existingDup.name})`,
+          `Duplicate lead detected: phone/email/Meta Lead ID already exists in ${existingDup.leadId} (${existingDup.name})`,
         );
       }
 
@@ -964,6 +1011,15 @@ export class GoogleSyncService {
         .findOne({ role: { $in: ['super_admin', 'superadmin', 'admin'] }, isActive: true })
         .select('_id')
         .lean();
+
+      const platformLower = String(cleaned.platform || '').toLowerCase();
+      const inferredSource =
+        cleaned.source ||
+        (cleaned.metaLeadId || ['fb', 'ig', 'facebook', 'instagram', 'meta'].includes(platformLower)
+          ? LeadSource.META
+          : ['google', 'google_ads'].includes(platformLower)
+            ? LeadSource.GOOGLE
+            : LeadSource.OTHER);
 
       const newLeadPayload: any = {
         name: cleaned.name,
@@ -974,7 +1030,17 @@ export class GoogleSyncService {
         website: cleaned.website,
         city: cleaned.city,
         requirement: cleaned.requirement,
-        source: cleaned.source || LeadSource.OTHER,
+        source: inferredSource,
+        platform: cleaned.platform,
+        metaLeadId: cleaned.metaLeadId,
+        campaignId: cleaned.campaignId,
+        campaignName: cleaned.campaignName,
+        adSetId: cleaned.adSetId,
+        adSetName: cleaned.adSetName,
+        adId: cleaned.adId,
+        adName: cleaned.adName,
+        formId: cleaned.formId,
+        formName: cleaned.formName,
         status: cleaned.status || (cleaned.assignedTo ? LeadStatus.ASSIGNED : LeadStatus.NEW),
         priority: cleaned.priority || 'medium',
         nextFollowup: cleaned.nextFollowup,
@@ -993,6 +1059,7 @@ export class GoogleSyncService {
       };
 
       const savedLead = await new this.leadModel(newLeadPayload).save();
+      this.marketingSyncService?.enqueueSync(savedLead);
 
       const snapshot: Record<string, string> = {};
       for (const m of sheet.mappingConfiguration || []) {

@@ -515,7 +515,7 @@ export class QuotationsService implements OnModuleInit {
       updatePayload.approvalRequestedAt = new Date();
     }
 
-    const updated = await this.quotationModel.findByIdAndUpdate(id, updatePayload, { new: true });
+    const updated = await this.quotationModel.findByIdAndUpdate(id, updatePayload, { returnDocument: 'after' });
     if (!updated) throw new NotFoundException('Quotation not found');
 
     await this.syncQuotationPayment(updated);

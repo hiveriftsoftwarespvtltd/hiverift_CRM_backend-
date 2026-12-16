@@ -11,6 +11,10 @@ import {
   WhatsappCampaignRecipientDocument,
   RecipientStatus,
 } from '../schemas/whatsapp-campaign-recipient.schema';
+import {
+  extractPlaceholderIndices,
+  buildTextHeaderComponent,
+} from '../schemas/whatsapp-template.schema';
 import { MetaService } from '../../meta/meta.service';
 import { WhatsappInboxService } from './whatsapp-inbox.service';
 import { WhatsappOptoutService } from './whatsapp-optout.service';
@@ -23,6 +27,7 @@ export class WhatsappQueueService implements OnModuleInit, OnModuleDestroy {
   private intervalTimer: NodeJS.Timeout | null = null;
   private activeCampaignTasks = new Map<string, boolean>(); // campaignId -> isRunning
   private taskTokens = new Map<string, number>(); // generation token to prevent pause/resume race
+  private enqueuingCampaigns = new Set<string>(); // prevents overlapping enqueue resetting PROCESSING rows
   private tokenSeq = 0;
 
   constructor(
@@ -51,18 +56,42 @@ export class WhatsappQueueService implements OnModuleInit, OnModuleDestroy {
    * Enqueue or resume a campaign immediately
    */
   async enqueueCampaign(campaignId: string) {
+    if (
+      this.enqueuingCampaigns.has(campaignId) ||
+      (this.activeCampaignTasks.get(campaignId) && this.taskTokens.has(campaignId))
+    ) {
+      return;
+    }
+
+    this.enqueuingCampaigns.add(campaignId);
+    const myToken = ++this.tokenSeq;
+    this.activeCampaignTasks.set(campaignId, true);
+    this.taskTokens.set(campaignId, myToken);
     this.logger.log(`Queueing WhatsApp Campaign: ${campaignId}`);
+
     try {
       // Reset any orphaned PROCESSING recipients back to PENDING so they are dispatched cleanly
       await this.recipientModel.updateMany(
         { campaignId: new Types.ObjectId(campaignId), status: RecipientStatus.PROCESSING },
         { $set: { status: RecipientStatus.PENDING } },
       );
+
+      // Abort if pause/stop occurred while resetting orphaned recipients
+      if (this.activeCampaignTasks.get(campaignId) !== true || this.taskTokens.get(campaignId) !== myToken) {
+        return;
+      }
+
+      // Start processing in background without blocking caller
+      setImmediate(() => this.processCampaign(campaignId, myToken));
     } catch (e: any) {
-      this.logger.warn(`Could not reset processing recipients for ${campaignId}: ${e?.message}`);
+      this.logger.warn(`Could not enqueue campaign ${campaignId}: ${e?.message}`);
+      if (this.taskTokens.get(campaignId) === myToken) {
+        this.activeCampaignTasks.delete(campaignId);
+        this.taskTokens.delete(campaignId);
+      }
+    } finally {
+      this.enqueuingCampaigns.delete(campaignId);
     }
-    // Start processing in background without blocking caller
-    setImmediate(() => this.processCampaign(campaignId));
   }
 
   /**
@@ -71,6 +100,7 @@ export class WhatsappQueueService implements OnModuleInit, OnModuleDestroy {
   signalCampaignStop(campaignId: string) {
     this.activeCampaignTasks.set(campaignId, false);
     this.taskTokens.delete(campaignId);
+    this.enqueuingCampaigns.delete(campaignId);
   }
 
   private async processNextBatch() {
@@ -89,7 +119,7 @@ export class WhatsappQueueService implements OnModuleInit, OnModuleDestroy {
         camp.status = CampaignStatus.RUNNING;
         camp.startedAt = new Date();
         await camp.save();
-        this.enqueueCampaign(camp._id.toString());
+        await this.enqueueCampaign(camp._id.toString());
       }
 
       // 2. Check running campaigns that may have stalled (e.g. server restart)
@@ -99,8 +129,11 @@ export class WhatsappQueueService implements OnModuleInit, OnModuleDestroy {
 
       for (const camp of runningCampaigns) {
         const campId = camp._id.toString();
-        if (!this.activeCampaignTasks.get(campId) || !this.taskTokens.has(campId)) {
-          this.enqueueCampaign(campId);
+        if (
+          !this.enqueuingCampaigns.has(campId) &&
+          (!this.activeCampaignTasks.get(campId) || !this.taskTokens.has(campId))
+        ) {
+          await this.enqueueCampaign(campId);
         }
       }
     } catch (err: any) {
@@ -113,14 +146,22 @@ export class WhatsappQueueService implements OnModuleInit, OnModuleDestroy {
   /**
    * Sequential background processor for an individual campaign
    */
-  async processCampaign(campaignIdStr: string) {
-    if (this.activeCampaignTasks.get(campaignIdStr) && this.taskTokens.has(campaignIdStr)) {
-      return; // Already being processed by an active token
+  async processCampaign(campaignIdStr: string, providedToken?: number) {
+    let myToken = providedToken;
+    if (myToken === undefined) {
+      if (this.activeCampaignTasks.get(campaignIdStr) && this.taskTokens.has(campaignIdStr)) {
+        return; // Already being processed by an active token
+      }
+      myToken = ++this.tokenSeq;
+      this.activeCampaignTasks.set(campaignIdStr, true);
+      this.taskTokens.set(campaignIdStr, myToken);
+    } else if (
+      this.activeCampaignTasks.get(campaignIdStr) !== true ||
+      this.taskTokens.get(campaignIdStr) !== myToken
+    ) {
+      return; // Cancelled before loop started
     }
 
-    const myToken = ++this.tokenSeq;
-    this.activeCampaignTasks.set(campaignIdStr, true);
-    this.taskTokens.set(campaignIdStr, myToken);
     this.logger.log(`Worker starting execution for Campaign: ${campaignIdStr}`);
 
     const isStillActive = () =>
@@ -156,7 +197,7 @@ export class WhatsappQueueService implements OnModuleInit, OnModuleDestroy {
           {
             $set: { status: RecipientStatus.PROCESSING },
           },
-          { new: true, sort: { createdAt: 1 } },
+          { returnDocument: 'after', sort: { createdAt: 1 } },
         );
 
         if (!recipient) {
@@ -240,41 +281,55 @@ export class WhatsappQueueService implements OnModuleInit, OnModuleDestroy {
       const template = campaign.templateSnapshot;
       const mappings = campaign.variableMappings || {};
 
-      // Detect exactly how many body variables {{1}}, {{2}} are in the template
-      const bodyText = template?.body || '';
-      const varMatches = Array.from(new Set(bodyText.match(/\{\{(\d+)\}\}/g) || []));
-      const expectedVarCount = varMatches.length;
+      const resolveFieldValue = (fieldKey?: string, defaultVal = 'Customer'): string => {
+        let val = '';
+        if (fieldKey === 'name') val = recipient.name || '';
+        else if (fieldKey === 'company') val = recipient.company || '';
+        else if (fieldKey === 'email') val = recipient.email || '';
+        else if (fieldKey === 'phoneNumber') val = recipient.phoneNumber || '';
+        else if (fieldKey) {
+          const recPlain = typeof recipient.toObject === 'function' ? recipient.toObject() : (recipient as any);
+          const candidate = Object.prototype.hasOwnProperty.call(recPlain, fieldKey) ? recPlain[fieldKey] : fieldKey;
+          val = typeof candidate === 'string' || typeof candidate === 'number' ? String(candidate) : fieldKey;
+        } else val = recipient.name || defaultVal;
 
-      // Prepare template parameters strictly matching template placeholder count
-      const params: string[] = [];
-      if (expectedVarCount > 0) {
-        for (let i = 1; i <= expectedVarCount; i++) {
-          const field = mappings[String(i)] || mappings[i];
-          let val = '';
-          if (field === 'name') val = recipient.name || '';
-          else if (field === 'company') val = recipient.company || '';
-          else if (field === 'email') val = recipient.email || '';
-          else if (field === 'phoneNumber') val = recipient.phoneNumber || '';
-          else if (field) val = (recipient as any)[field] || '';
-          else val = recipient.name || 'Customer';
-          const sanitizedVal = String(val || '')
-            .replace(/[\r\n\t]+/g, ' ')
-            .replace(/ {2,}/g, ' ')
-            .trim();
-          params.push(sanitizedVal || 'Customer');
-        }
+        const cleaned = String(val || '')
+          .replace(/[\r\n\t]+/g, ' ')
+          .replace(/ {2,}/g, ' ')
+          .trim();
+        return cleaned || defaultVal;
+      };
+
+      // Detect body variable indices {{1}}, {{2}} in numeric order
+      const bodyText = template?.body || '';
+      const bodyVarIndices = extractPlaceholderIndices(bodyText);
+
+      // Prepare template body parameters strictly matching template placeholder count
+      const params: string[] = bodyVarIndices.map((idx) =>
+        resolveFieldValue(mappings[String(idx)] || (mappings as any)[idx]),
+      );
+
+      const extraComponents: any[] = [];
+
+      // Support dynamic TEXT header variables {{1}}, etc. if defined in template
+      const headerComponent = buildTextHeaderComponent(template, (idx) =>
+        resolveFieldValue(mappings[`header_${idx}`] || mappings[String(idx)]),
+      );
+      if (headerComponent) {
+        extraComponents.push(headerComponent);
       }
 
-      // Build dynamic URL button components if template has {{1}} in button URL
-      const extraComponents: any[] = [];
+      // Build dynamic URL button components (supports mapped value or backward-compatible fallback)
       if (Array.isArray(template?.buttons)) {
         template.buttons.forEach((btn: any, idx: number) => {
           if (btn?.type === 'URL' && typeof btn?.value === 'string' && /\{\{\d+\}\}/.test(btn.value)) {
+            const btnMapped = mappings[`button_${idx}`] || mappings['button_url'];
+            const btnParamText = btnMapped ? resolveFieldValue(btnMapped, 'services') : 'services';
             extraComponents.push({
               type: 'button',
               sub_type: 'url',
               index: String(idx),
-              parameters: [{ type: 'text', text: 'services' }],
+              parameters: [{ type: 'text', text: btnParamText }],
             });
           }
         });
