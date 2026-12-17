@@ -231,6 +231,60 @@ describe('HiveRift Attribution Engine & Analytics Suite', () => {
       expect(mktDetail.leadSummary.company).toBeUndefined();
       expect(mktDetail.leadSummary.assignedTo).toBeUndefined();
     });
+
+    it('lists attributed leads for marketing without passing empty path to populate()', async () => {
+      const populateSpy = jest.fn().mockImplementation((path: string) => {
+        if (!path) {
+          throw new Error('FieldPath cannot be constructed with empty string');
+        }
+        return queryChain;
+      });
+      const leanMock = jest.fn().mockResolvedValue([
+        {
+          _id: new Types.ObjectId(),
+          leadId: 'LEAD-9002',
+          marketingReference: 'MKT-XYZ98765',
+          source: 'meta',
+          platform: 'ig',
+          status: 'new',
+          createdAt: new Date(),
+        },
+      ]);
+      const queryChain: any = {
+        select: jest.fn().mockReturnThis(),
+        populate: populateSpy,
+        sort: jest.fn().mockReturnThis(),
+        skip: jest.fn().mockReturnThis(),
+        limit: jest.fn().mockReturnThis(),
+        lean: leanMock,
+      };
+      const engine = new AttributionEngineService(
+        { find: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue([]) }) } as any,
+        {} as any,
+        {} as any,
+        {
+          find: jest.fn().mockReturnValue(queryChain),
+          countDocuments: jest.fn().mockResolvedValue(1),
+        } as any,
+        classifier,
+        mockConfigService,
+      );
+
+      const mktScope = resolveAttributionScope({
+        _id: new Types.ObjectId(),
+        role: 'marketing',
+        department: 'Marketing and Lead Tracking',
+      });
+      const listRes = await engine.listAttributedLeads({ preset: 'last_30_days', page: 1 } as any, mktScope);
+      expect(populateSpy).not.toHaveBeenCalled();
+      expect(listRes.items).toHaveLength(1);
+      expect(listRes.items[0].leadId).toBe('LEAD-9002');
+      expect((listRes.items[0] as any).name).toBeUndefined();
+
+      const adminScope = resolveAttributionScope({ _id: new Types.ObjectId(), role: 'admin' });
+      await engine.listAttributedLeads({ page: 1 } as any, adminScope);
+      expect(populateSpy).toHaveBeenCalledWith('assignedTo', 'name email role');
+    });
   });
 
   describe('AnalyticsMetricsService Safe Ratio (N/A / null on zero denominator)', () => {

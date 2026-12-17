@@ -369,15 +369,19 @@ export class AttributionEngineService {
         }
       : '-messages -metaRawData';
 
+    const leadQuery = this.leadModel
+      .find(leadFilter)
+      .select(projection)
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit);
+
+    if (!scope.maskPii) {
+      leadQuery.populate('assignedTo', 'name email role');
+    }
+
     const [leads, total] = await Promise.all([
-      this.leadModel
-        .find(leadFilter)
-        .select(projection)
-        .populate(scope.maskPii ? '' : 'assignedTo', 'name email role')
-        .sort({ createdAt: -1 })
-        .skip(skip)
-        .limit(limit)
-        .lean(),
+      leadQuery.lean(),
       this.leadModel.countDocuments(leadFilter),
     ]);
 
