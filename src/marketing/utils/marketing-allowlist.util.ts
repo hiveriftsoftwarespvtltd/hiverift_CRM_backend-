@@ -8,6 +8,7 @@ import * as crypto from 'crypto';
 export const MARKETING_PUBLIC_FIELDS = [
   'crm_lead_id',
   'marketing_reference',
+  'lead_name',
   'source',
   'platform',
   'platform_lead_id',
@@ -26,6 +27,7 @@ export const MARKETING_PUBLIC_FIELDS = [
 export interface MarketingLeadPublicRecord {
   crm_lead_id: string;
   marketing_reference: string;
+  lead_name: string | null;
   source: string;
   platform: string;
   platform_lead_id: string | null;
@@ -45,6 +47,7 @@ export function serializeMarketingTrackingRecord(doc: any): MarketingLeadPublicR
   return {
     crm_lead_id: doc?.crm_lead_id ?? '',
     marketing_reference: doc?.marketing_reference ?? '',
+    lead_name: doc?.lead_name ?? null,
     source: doc?.source ?? 'other',
     platform: doc?.platform ?? 'unknown',
     platform_lead_id: doc?.platform_lead_id ?? null,

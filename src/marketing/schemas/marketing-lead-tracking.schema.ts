@@ -4,9 +4,10 @@ import { Document, Types } from 'mongoose';
 export type MarketingLeadTrackingDocument = MarketingLeadTracking & Document;
 
 /**
- * Physically isolated, zero-PII collection dedicated to Marketing Lead Tracking.
- * MUST NEVER store customer name, phone, whatsapp, email, company, address,
- * notes, followups, conversations, attachments, quotations, invoices, or assignedTo.
+ * Isolated collection dedicated to Marketing Lead Tracking.
+ * Permits crm_lead_id, marketing_reference, lead_name, campaign metadata & approved status,
+ * while strictly excluding phone, whatsapp, email, company, address,
+ * notes, followups, conversations, attachments, quotations, invoices, and assignedTo.
  */
 @Schema({ timestamps: true, collection: 'marketing_lead_tracking' })
 export class MarketingLeadTracking {
@@ -18,6 +19,9 @@ export class MarketingLeadTracking {
 
   @Prop({ required: true, unique: true, trim: true, index: true })
   marketing_reference: string;
+
+  @Prop({ trim: true })
+  lead_name?: string;
 
   @Prop({ required: true, trim: true, default: 'other', index: true })
   source: string;

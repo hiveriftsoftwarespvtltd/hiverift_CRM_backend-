@@ -15,6 +15,7 @@ import { generateOpaqueMarketingReference } from '../utils/marketing-allowlist.u
 const SAFE_LEAD_PROJECTION = {
   _id: 1,
   leadId: 1,
+  name: 1,
   marketingReference: 1,
   metaLeadId: 1,
   googleLeadId: 1,
@@ -175,6 +176,7 @@ export class MarketingSyncService {
       crm_lead_object_id: new Types.ObjectId(safeLead._id),
       crm_lead_id: String(safeLead.leadId).trim().toUpperCase(),
       marketing_reference: marketingRef,
+      lead_name: safeLead.name ? String(safeLead.name).trim() : undefined,
       source: normalizedSource,
       platform: rawPlatform,
       platform_lead_id: this.normalizeExternalId(safeLead.metaLeadId || safeLead.googleLeadId, /^l:/i),

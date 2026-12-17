@@ -77,6 +77,7 @@ describe('Marketing Lead Tracking Module', () => {
         crm_lead_object_id: new Types.ObjectId(),
         crm_lead_id: 'LEAD-0042',
         marketing_reference: 'MKT-9A1B2C3D',
+        lead_name: 'Rohan Mehta',
         source: 'meta',
         platform: 'fb',
         campaign_id: 'camp_123',
@@ -105,6 +106,7 @@ describe('Marketing Lead Tracking Module', () => {
 
       const sanitized = serializeMarketingTrackingRecord(dirtyDoc);
       expect(Object.keys(sanitized).sort()).toEqual([...MARKETING_PUBLIC_FIELDS].sort());
+      expect(sanitized.lead_name).toBe('Rohan Mehta');
 
       for (const forbidden of FORBIDDEN_PII_KEYS) {
         expect((sanitized as any)[forbidden]).toBeUndefined();
@@ -228,6 +230,7 @@ describe('Marketing Lead Tracking Module', () => {
       const sampleTrackingDoc = {
         crm_lead_id: 'LEAD-0101',
         marketing_reference: 'MKT-ABCDEF12',
+        lead_name: 'Vikram Rao',
         source: 'google',
         platform: 'google_ads',
         campaign_id: 'gcamp_1',
@@ -280,8 +283,8 @@ describe('Marketing Lead Tracking Module', () => {
         '127.0.0.1',
       );
       expect(exported.count).toBe(1);
-      expect(exported.csv).toContain('crm_lead_id,marketing_reference,source');
-      expect(exported.csv).toContain('LEAD-0101,MKT-ABCDEF12,google');
+      expect(exported.csv).toContain('crm_lead_id,marketing_reference,lead_name,source');
+      expect(exported.csv).toContain('LEAD-0101,MKT-ABCDEF12,Vikram Rao,google');
       expect(mockAuditService.log).toHaveBeenCalledTimes(1);
     });
   });
@@ -304,6 +307,7 @@ describe('Marketing Lead Tracking Module', () => {
       const synced = await syncService.upsertFromSafeLeadProjection({
         _id: leadIdObj,
         leadId: 'LEAD-0088',
+        name: 'Aarav Sharma',
         metaLeadId: 'l:1827947005130490',
         source: 'instagram',
         platform: 'ig',
@@ -316,6 +320,7 @@ describe('Marketing Lead Tracking Module', () => {
 
       expect(synced).toBeTruthy();
       expect((synced as any).marketing_reference).toBe('MKT-11223344');
+      expect((synced as any).lead_name).toBe('Aarav Sharma');
       expect((synced as any).platform_lead_id).toBe('1827947005130490');
       expect((synced as any).current_status).toBe('Follow-up');
       expect((synced as any).phone).toBeUndefined();
