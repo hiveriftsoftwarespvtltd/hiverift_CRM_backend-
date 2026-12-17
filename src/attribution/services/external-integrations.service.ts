@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
@@ -78,7 +78,40 @@ export class ExternalIntegrationsService {
     };
   }
 
-  async listConfigs() {
+  private canUserModifyProvider(
+    user: any,
+    provider: string,
+    marketingEditMode: string,
+  ): boolean {
+    const role = String(user?.role || '').toLowerCase().trim();
+    if (['admin', 'management', 'super_admin', 'superadmin'].includes(role)) {
+      return true;
+    }
+    if (provider === 'privacy') {
+      // Governance & access policy settings remain strictly Admin-only
+      return false;
+    }
+    if (!['marketing', 'digital_marketing'].includes(role)) {
+      return false;
+    }
+    if (marketingEditMode === 'marketing_team') {
+      return true;
+    }
+    if (marketingEditMode === 'department_head') {
+      return Boolean(user?.isDepartmentHead);
+    }
+    return false;
+  }
+
+  private async getMarketingEditMode(): Promise<string> {
+    const privacyDoc = await this.configModel
+      .findOne({ provider: 'privacy' }, { configurationMetadata: 1 })
+      .lean();
+    const raw = String(privacyDoc?.configurationMetadata?.marketingEditMode || 'admin_only');
+    return ['admin_only', 'department_head', 'marketing_team'].includes(raw) ? raw : 'admin_only';
+  }
+
+  async listConfigs(user?: any) {
     // Select encrypted fields ONLY to compute boolean presence flags (never return raw ciphertext!)
     const docs = await this.configModel
       .find({})
@@ -131,13 +164,36 @@ export class ExternalIntegrationsService {
       ),
     };
 
-    return { providers: items, envStatus };
+    const privacyDoc = docs.find((d: any) => d.provider === 'privacy');
+    const rawEditMode = String(privacyDoc?.configurationMetadata?.marketingEditMode || 'admin_only');
+    const marketingEditMode = ['admin_only', 'department_head', 'marketing_team'].includes(rawEditMode)
+      ? rawEditMode
+      : 'admin_only';
+    const canEditIntegrations = user
+      ? this.canUserModifyProvider(user, 'ga4', marketingEditMode)
+      : false;
+
+    return {
+      providers: items,
+      envStatus,
+      marketingEditMode,
+      canEditIntegrations,
+    };
   }
 
   async updateConfig(provider: string, dto: UpdateIntegrationConfigDto, user: any) {
     const cleanProvider = String(provider || '').toLowerCase().trim();
     if (!TRACKING_PROVIDERS.includes(cleanProvider as any)) {
       throw new BadRequestException(`Unsupported integration provider: ${provider}`);
+    }
+
+    const marketingEditMode = await this.getMarketingEditMode();
+    if (!this.canUserModifyProvider(user, cleanProvider, marketingEditMode)) {
+      throw new ForbiddenException(
+        cleanProvider === 'privacy'
+          ? 'Only Admin / Super Admin can update privacy & integration access policies.'
+          : 'Integration Settings are currently locked to Admin / Super Admin. Ask Admin to grant Marketing access.',
+      );
     }
 
     const existing = await this.configModel
@@ -163,13 +219,27 @@ export class ExternalIntegrationsService {
       'customerId',
       'testEventCode',
       'attributionWindowDays',
-      'configurationMetadata',
     ] as const;
 
     for (const f of directFields) {
       if ((dto as any)[f] !== undefined) {
         updateData[f] = (dto as any)[f];
       }
+    }
+
+    if (dto.configurationMetadata !== undefined) {
+      const nextMeta = {
+        ...(existing?.configurationMetadata || {}),
+        ...dto.configurationMetadata,
+      };
+      if (
+        cleanProvider === 'privacy' &&
+        nextMeta.marketingEditMode !== undefined &&
+        !['admin_only', 'department_head', 'marketing_team'].includes(String(nextMeta.marketingEditMode))
+      ) {
+        throw new BadRequestException('Invalid marketingEditMode option');
+      }
+      updateData.configurationMetadata = nextMeta;
     }
 
     if (dto.accessToken && dto.accessToken.trim()) {
@@ -231,8 +301,16 @@ export class ExternalIntegrationsService {
     return this.sanitizeConfigResponse(updated);
   }
 
-  async syncProviderMetrics(provider: string, startDate?: string, endDate?: string) {
+  async syncProviderMetrics(provider: string, startDate?: string, endDate?: string, user?: any) {
     const cleanProvider = String(provider || '').toLowerCase().trim();
+    if (user) {
+      const marketingEditMode = await this.getMarketingEditMode();
+      if (!this.canUserModifyProvider(user, cleanProvider, marketingEditMode)) {
+        throw new ForbiddenException(
+          'Integration Sync is currently locked to Admin / Super Admin. Ask Admin to grant Marketing access.',
+        );
+      }
+    }
     const doc = await this.configModel
       .findOne({ provider: cleanProvider })
       .select('+encryptedAccessToken +encryptedRefreshToken +encryptedApiSecret')

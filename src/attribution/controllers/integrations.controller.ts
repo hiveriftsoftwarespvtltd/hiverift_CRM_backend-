@@ -14,8 +14,8 @@ export class IntegrationsController {
   constructor(private readonly integrationsService: ExternalIntegrationsService) {}
 
   @Get()
-  async listConfigs() {
-    const data = await this.integrationsService.listConfigs();
+  async listConfigs(@CurrentUser() user: any) {
+    const data = await this.integrationsService.listConfigs(user);
     return { message: 'Integration configurations fetched', data };
   }
 
@@ -36,7 +36,7 @@ export class IntegrationsController {
   }
 
   @Put(':provider')
-  @Roles('admin', 'management', 'super_admin', 'superadmin')
+  @Roles('admin', 'management', 'super_admin', 'superadmin', 'marketing', 'digital_marketing')
   async updateConfig(
     @Param('provider') provider: string,
     @Body() dto: UpdateIntegrationConfigDto,
@@ -47,9 +47,10 @@ export class IntegrationsController {
   }
 
   @Post(':provider/sync')
-  @Roles('admin', 'management', 'super_admin', 'superadmin')
+  @Roles('admin', 'management', 'super_admin', 'superadmin', 'marketing', 'digital_marketing')
   async syncProvider(
     @Param('provider') provider: string,
+    @CurrentUser() user: any,
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
   ) {
@@ -57,6 +58,7 @@ export class IntegrationsController {
       provider,
       startDate,
       endDate,
+      user,
     );
     return {
       message: data.synced

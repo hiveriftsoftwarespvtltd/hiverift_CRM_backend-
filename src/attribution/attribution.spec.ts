@@ -1,8 +1,10 @@
 import { Types } from 'mongoose';
+import { ForbiddenException } from '@nestjs/common';
 import { ChannelClassifierService } from './services/channel-classifier.service';
 import { AttributionEngineService } from './services/attribution-engine.service';
 import { AnalyticsMetricsService } from './services/analytics-metrics.service';
 import { TouchpointCollectorService } from './services/touchpoint-collector.service';
+import { ExternalIntegrationsService } from './services/external-integrations.service';
 import {
   AttributionAccessGuard,
   resolveAttributionScope,
@@ -392,6 +394,67 @@ describe('HiveRift Attribution Engine & Analytics Suite', () => {
       ]);
       expect(revLookup.collectedByLead.get(String(ownedLeadId))).toBe(35000);
       expect(revLookup.bookedByLead.get(String(ownedLeadId))).toBe(50000);
+    });
+  });
+
+  describe('ExternalIntegrationsService Admin-Controlled Marketing Access Policy', () => {
+    it('enforces admin_only, department_head, and marketing_team modes while keeping privacy Admin-only', async () => {
+      let currentMode = 'admin_only';
+      const configModelMock: any = {
+        findOne: jest.fn((filter: any) => ({
+          select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue(null) }),
+          lean: jest.fn().mockResolvedValue(
+            filter?.provider === 'privacy'
+              ? { provider: 'privacy', configurationMetadata: { marketingEditMode: currentMode } }
+              : null,
+          ),
+        })),
+        findOneAndUpdate: jest.fn((_filter: any, update: any) => ({
+          select: jest.fn().mockReturnValue({
+            lean: jest.fn().mockResolvedValue(update.$set),
+          }),
+        })),
+      };
+
+      const svc = new ExternalIntegrationsService(
+        configModelMock,
+        {} as any,
+        mockConfigService,
+        classifier,
+      );
+
+      const mktMember = { _id: new Types.ObjectId(), role: 'marketing', isDepartmentHead: false };
+      const mktHead = { _id: new Types.ObjectId(), role: 'marketing', isDepartmentHead: true };
+      const adminUser = { _id: new Types.ObjectId(), role: 'admin' };
+
+      // 1. Default admin_only: marketing user blocked
+      await expect(svc.updateConfig('ga4', { measurementId: 'G-TEST1234' }, mktMember)).rejects.toThrow(
+        ForbiddenException,
+      );
+
+      // 2. department_head: only marketing head allowed, regular member blocked
+      currentMode = 'department_head';
+      await expect(svc.updateConfig('ga4', { measurementId: 'G-TEST1234' }, mktMember)).rejects.toThrow(
+        ForbiddenException,
+      );
+      const headRes = await svc.updateConfig('ga4', { measurementId: 'G-TEST1234' }, mktHead);
+      expect(headRes?.measurementId).toBe('G-TEST1234');
+
+      // 3. marketing_team: marketing employee can edit ga4, but still cannot modify privacy policy
+      currentMode = 'marketing_team';
+      const empRes = await svc.updateConfig('gtm', { containerId: 'GTM-123456' }, mktMember);
+      expect(empRes?.containerId).toBe('GTM-123456');
+      await expect(
+        svc.updateConfig('privacy', { configurationMetadata: { marketingEditMode: 'admin_only' } }, mktMember),
+      ).rejects.toThrow(ForbiddenException);
+
+      // 4. Admin can always update privacy access policy
+      const adminRes = await svc.updateConfig(
+        'privacy',
+        { configurationMetadata: { marketingEditMode: 'marketing_team' } },
+        adminUser,
+      );
+      expect(adminRes?.configurationMetadata?.marketingEditMode).toBe('marketing_team');
     });
   });
 });
