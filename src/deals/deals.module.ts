@@ -6,6 +6,7 @@ import { Deal, DealSchema } from './schemas/deal.schema';
 import { Lead, LeadSchema } from '../leads/schemas/lead.schema';
 import { Client, ClientSchema } from '../clients/schemas/client.schema';
 import { User, UserSchema } from '../users/schemas/user.schema';
+import { AttributionModule } from '../attribution/attribution.module';
 
 @Module({
   imports: [
@@ -15,6 +16,7 @@ import { User, UserSchema } from '../users/schemas/user.schema';
       { name: Client.name, schema: ClientSchema },
       { name: User.name, schema: UserSchema },
     ]),
+    AttributionModule,
   ],
   controllers: [DealsController],
   providers: [DealsService],

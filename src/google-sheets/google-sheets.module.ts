@@ -34,12 +34,14 @@ import { Lead, LeadSchema } from '../leads/schemas/lead.schema';
 import { User, UserSchema } from '../users/schemas/user.schema';
 import { AuditModule } from '../audit/audit.module';
 import { MarketingModule } from '../marketing/marketing.module';
+import { AttributionModule } from '../attribution/attribution.module';
 
 @Module({
   imports: [
     ConfigModule,
     AuditModule,
     MarketingModule,
+    AttributionModule,
     MongooseModule.forFeature([
       { name: GoogleConnection.name, schema: GoogleConnectionSchema },
       { name: GoogleLinkedSpreadsheet.name, schema: GoogleLinkedSpreadsheetSchema },

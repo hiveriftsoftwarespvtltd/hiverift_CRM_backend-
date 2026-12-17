@@ -109,4 +109,52 @@ export class CreateLeadDto {
   @IsOptional()
   @IsString()
   utmTerm?: string;
+
+  @IsOptional()
+  @IsString()
+  utmId?: string;
+
+  @IsOptional()
+  @IsString()
+  originType?: string;
+
+  @IsOptional()
+  @IsString()
+  gclid?: string;
+
+  @IsOptional()
+  @IsString()
+  gbraid?: string;
+
+  @IsOptional()
+  @IsString()
+  wbraid?: string;
+
+  @IsOptional()
+  @IsString()
+  fbclid?: string;
+
+  @IsOptional()
+  @IsString()
+  placement?: string;
+
+  @IsOptional()
+  @IsString()
+  visitorId?: string;
+
+  @IsOptional()
+  @IsString()
+  landingPath?: string;
+
+  @IsOptional()
+  @IsString()
+  referrerHost?: string;
+
+  @IsOptional()
+  @IsString()
+  serviceCategory?: string;
+
+  @IsOptional()
+  @IsString()
+  formType?: string;
 }

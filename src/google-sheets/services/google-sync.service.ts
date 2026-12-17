@@ -43,6 +43,8 @@ import { GoogleOAuthService } from './google-oauth.service';
 import { GoogleSpreadsheetsService } from './google-spreadsheets.service';
 import { AuditService } from '../../audit/audit.service';
 import { MarketingSyncService } from '../../marketing/services/marketing-sync.service';
+import { AttributionEngineService } from '../../attribution/services/attribution-engine.service';
+import { TouchpointCollectorService } from '../../attribution/services/touchpoint-collector.service';
 import {
   normalizePhoneNumber,
   normalizeEmail,
@@ -81,6 +83,8 @@ export class GoogleSyncService {
     private readonly configService: ConfigService,
     @Optional() private readonly auditService?: AuditService,
     @Optional() private readonly marketingSyncService?: MarketingSyncService,
+    @Optional() private readonly attributionEngine?: AttributionEngineService,
+    @Optional() private readonly touchpointCollector?: TouchpointCollectorService,
   ) {}
 
   private columnIndexToLetter(index: number): string {
@@ -1060,6 +1064,28 @@ export class GoogleSyncService {
 
       const savedLead = await new this.leadModel(newLeadPayload).save();
       this.marketingSyncService?.enqueueSync(savedLead);
+      if (this.attributionEngine) {
+        void this.attributionEngine
+          .attachAttributionToLead({
+            lead: savedLead,
+            originType: 'google_sheets_import',
+          })
+          .catch(() => {});
+      }
+      if (this.touchpointCollector) {
+        void this.touchpointCollector
+          .recordConversionEvent({
+            eventId: `generate_lead_${savedLead.leadId}_sheet`,
+            eventName: 'generate_lead',
+            eventOrigin: 'crm_server',
+            leadObjectId: savedLead._id,
+            crmLeadId: savedLead.leadId,
+            source: savedLead.utmSource || savedLead.source,
+            medium: savedLead.utmMedium,
+            campaign: savedLead.utmCampaign || savedLead.campaignName,
+          })
+          .catch(() => {});
+      }
 
       const snapshot: Record<string, string> = {};
       for (const m of sheet.mappingConfiguration || []) {

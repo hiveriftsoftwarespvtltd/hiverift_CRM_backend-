@@ -1,10 +1,12 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { CallingBatch, CallingBatchDocument, CallingContact, CallingContactDocument } from './schemas/calling.schema';
 import { Lead, LeadDocument } from '../leads/schemas/lead.schema';
 import { User, UserDocument } from '../users/schemas/user.schema';
 import { UploadBatchDto, AssignContactsDto, LogCallDto } from './dto/calling.dto';
+import { AttributionEngineService } from '../attribution/services/attribution-engine.service';
+import { TouchpointCollectorService } from '../attribution/services/touchpoint-collector.service';
 
 @Injectable()
 export class CallingService {
@@ -13,6 +15,8 @@ export class CallingService {
     @InjectModel(CallingContact.name) private contactModel: Model<CallingContactDocument>,
     @InjectModel(Lead.name) private leadModel: Model<LeadDocument>,
     @InjectModel(User.name) private userModel: Model<UserDocument>,
+    @Optional() private readonly attributionEngine?: AttributionEngineService,
+    @Optional() private readonly touchpointCollector?: TouchpointCollectorService,
   ) { }
 
   private async generateBatchNo(): Promise<string> {
@@ -388,6 +392,29 @@ export class CallingService {
     });
 
     const savedLead = await lead.save();
+
+    if (this.attributionEngine) {
+      void this.attributionEngine
+        .attachAttributionToLead({
+          lead: savedLead,
+          originType: 'telecalling',
+          signal: { source: 'calling', medium: 'telecalling', originType: 'telecalling' },
+        })
+        .catch(() => {});
+    }
+    if (this.touchpointCollector) {
+      void this.touchpointCollector
+        .recordConversionEvent({
+          eventId: `generate_lead_${savedLead.leadId}_calling`,
+          eventName: 'generate_lead',
+          eventOrigin: 'crm_server',
+          leadObjectId: savedLead._id,
+          crmLeadId: savedLead.leadId,
+          source: 'calling',
+          medium: 'telecalling',
+        })
+        .catch(() => {});
+    }
 
     contact.isConvertedToLead = true;
     contact.convertedLeadId = savedLead._id as any;

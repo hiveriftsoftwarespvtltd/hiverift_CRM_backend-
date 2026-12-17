@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { Deal, DealDocument, DealStage } from './schemas/deal.schema';
@@ -7,6 +7,7 @@ import { Client, ClientDocument } from '../clients/schemas/client.schema';
 import { User, UserDocument, UserRole } from '../users/schemas/user.schema';
 import { CreateDealDto } from './dto/create-deal.dto';
 import { UpdateDealDto } from './dto/update-deal.dto';
+import { TouchpointCollectorService } from '../attribution/services/touchpoint-collector.service';
 
 @Injectable()
 export class DealsService {
@@ -15,6 +16,7 @@ export class DealsService {
     @InjectModel(Lead.name) private leadModel: Model<LeadDocument>,
     @InjectModel(Client.name) private clientModel: Model<ClientDocument>,
     @InjectModel(User.name) private userModel: Model<UserDocument>,
+    @Optional() private readonly touchpointCollector?: TouchpointCollectorService,
   ) {}
 
   // Standard Stage Probability Defaults
@@ -79,7 +81,20 @@ export class DealsService {
     }
 
     const deal = new this.dealModel(payload);
-    return deal.save();
+    const savedDeal = await deal.save();
+    if (this.touchpointCollector && savedDeal.stage === DealStage.CLOSED_WON) {
+      void this.touchpointCollector
+        .recordConversionEvent({
+          eventId: `close_convert_deal_${savedDeal._id}`,
+          eventName: 'close_convert_lead',
+          eventOrigin: 'crm_server',
+          leadObjectId: savedDeal.lead,
+          value: savedDeal.amount || 0,
+          currency: savedDeal.currency || 'INR',
+        })
+        .catch(() => {});
+    }
+    return savedDeal;
   }
 
   async findAll(query: any, user: any): Promise<{ deals: any[]; total: number }> {
@@ -163,6 +178,7 @@ export class DealsService {
       deal.client = new Types.ObjectId(dto.client);
     }
 
+    const prevStage = deal.stage;
     // Handle Stage Change
     if (dto.stage && dto.stage !== deal.stage) {
       deal.stage = dto.stage;
@@ -181,7 +197,33 @@ export class DealsService {
       deal.probability = dto.probability;
     }
 
-    return deal.save();
+    const updatedDeal = await deal.save();
+    if (this.touchpointCollector && dto.stage && dto.stage !== prevStage) {
+      if (dto.stage === DealStage.QUALIFICATION) {
+        void this.touchpointCollector
+          .recordConversionEvent({
+            eventId: `qualify_deal_${updatedDeal._id}`,
+            eventName: 'qualify_lead',
+            eventOrigin: 'crm_server',
+            leadObjectId: updatedDeal.lead,
+            value: updatedDeal.amount || 0,
+            currency: updatedDeal.currency || 'INR',
+          })
+          .catch(() => {});
+      } else if (dto.stage === DealStage.CLOSED_WON) {
+        void this.touchpointCollector
+          .recordConversionEvent({
+            eventId: `close_convert_deal_${updatedDeal._id}`,
+            eventName: 'close_convert_lead',
+            eventOrigin: 'crm_server',
+            leadObjectId: updatedDeal.lead,
+            value: updatedDeal.amount || 0,
+            currency: updatedDeal.currency || 'INR',
+          })
+          .catch(() => {});
+      }
+    }
+    return updatedDeal;
   }
 
   async getPipelineSummary(user: any): Promise<any> {

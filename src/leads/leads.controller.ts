@@ -10,6 +10,7 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { LeadStatus } from './schemas/lead.schema';
 
 import { Public } from '../common/decorators/public.decorator';
+import { QualifyLeadDto, BookAppointmentDto } from '../attribution/dto/qualify-lead.dto';
 
 @Controller('leads')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -143,6 +144,28 @@ export class LeadsController {
   async addNote(@Param('id') id: string, @Body() body: { text: string }, @CurrentUser() user: any) {
     const lead = await this.leadsService.addNote(id, body.text, user._id.toString());
     return { message: 'Note added', data: lead };
+  }
+
+  @Post(':id/qualify')
+  @Roles('admin', 'management', 'sales', 'sub_admin')
+  async qualifyLead(
+    @Param('id') id: string,
+    @Body() dto: QualifyLeadDto,
+    @CurrentUser() user: any,
+  ) {
+    const lead = await this.leadsService.qualifyLead(id, dto, user);
+    return { message: dto.isQualified ? 'Lead qualified' : 'Qualification rubric updated', data: lead };
+  }
+
+  @Post(':id/appointment')
+  @Roles('admin', 'management', 'sales', 'sub_admin')
+  async bookAppointment(
+    @Param('id') id: string,
+    @Body() dto: BookAppointmentDto,
+    @CurrentUser() user: any,
+  ) {
+    const lead = await this.leadsService.bookAppointment(id, dto, user);
+    return { message: 'Appointment booked for lead', data: lead };
   }
 
   @Post('bulk-delete')

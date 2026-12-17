@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { Invoice, InvoiceDocument } from './schemas/invoice.schema';
@@ -6,6 +6,7 @@ import { CompanyAccount, CompanyAccountDocument } from '../accounts/schemas/acco
 import { AccountTransaction, AccountTransactionDocument, TransactionType } from '../accounts/schemas/transaction.schema';
 import { CreateInvoiceDto, SendInvoiceEmailDto } from './dto/create-invoice.dto';
 import { MailService } from '../common/services/mail.service';
+import { TouchpointCollectorService } from '../attribution/services/touchpoint-collector.service';
 
 @Injectable()
 export class InvoicesService {
@@ -14,6 +15,7 @@ export class InvoicesService {
     @InjectModel(CompanyAccount.name) private accountModel: Model<CompanyAccountDocument>,
     @InjectModel(AccountTransaction.name) private transactionModel: Model<AccountTransactionDocument>,
     private mailService: MailService,
+    @Optional() private readonly touchpointCollector?: TouchpointCollectorService,
   ) {}
 
   private async getTargetAccount(accountId?: string): Promise<CompanyAccountDocument | null> {
@@ -283,6 +285,19 @@ export class InvoicesService {
       createdBy: new Types.ObjectId(userId),
     });
     const savedTxn = await txn.save();
+
+    if (this.touchpointCollector && paymentAmount > 0) {
+      void this.touchpointCollector
+        .recordConversionEvent({
+          eventId: `inv_payment_${savedTxn._id}`,
+          eventName: 'payment_received',
+          eventOrigin: 'crm_server',
+          leadObjectId: invoice.lead,
+          value: paymentAmount,
+          currency: 'INR',
+        })
+        .catch(() => {});
+    }
 
     return {
       invoice,

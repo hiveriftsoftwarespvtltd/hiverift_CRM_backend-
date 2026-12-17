@@ -34,6 +34,9 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { GoogleSyncService } from '../google-sheets/services/google-sync.service';
 import { GoogleSyncWorkerService } from '../google-sheets/services/google-sync-worker.service';
 import { MarketingSyncService } from '../marketing/services/marketing-sync.service';
+import { AttributionEngineService } from '../attribution/services/attribution-engine.service';
+import { TouchpointCollectorService } from '../attribution/services/touchpoint-collector.service';
+import { QualifyLeadDto, BookAppointmentDto } from '../attribution/dto/qualify-lead.dto';
 
 @Injectable()
 export class LeadsService {
@@ -49,7 +52,78 @@ export class LeadsService {
     @Optional() private readonly googleSyncService?: GoogleSyncService,
     @Optional() private readonly googleSyncWorkerService?: GoogleSyncWorkerService,
     @Optional() private readonly marketingSyncService?: MarketingSyncService,
+    @Optional() private readonly attributionEngine?: AttributionEngineService,
+    @Optional() private readonly touchpointCollector?: TouchpointCollectorService,
   ) { }
+
+  private async attachLeadAttribution(
+    lead: any,
+    originType: string,
+    extra: Record<string, any> = {},
+  ): Promise<void> {
+    try {
+      if (!lead || !this.attributionEngine) return;
+      await this.attributionEngine.attachAttributionToLead({
+        lead,
+        originType,
+        visitorId: extra.visitorId || lead.visitorId,
+        consentStatus: extra.consentStatus,
+        consentVersion: extra.consentVersion,
+        signal: {
+          source: extra.source || lead.utmSource || lead.source,
+          medium: extra.medium || lead.utmMedium,
+          campaign: extra.campaign || lead.utmCampaign || lead.campaignName,
+          content: extra.content || lead.utmContent || lead.adName,
+          term: extra.term || lead.utmTerm,
+          utmId: extra.utmId || lead.utmId || lead.campaignId,
+          landingPath: extra.landingPath || lead.landingPath,
+          referrerHost: extra.referrerHost || lead.referrerHost,
+          gclid: extra.gclid || lead.gclid,
+          gbraid: extra.gbraid || lead.gbraid,
+          wbraid: extra.wbraid || lead.wbraid,
+          fbclid: extra.fbclid || lead.fbclid,
+          adId: extra.adId || lead.adId,
+          adsetId: extra.adsetId || lead.adSetId,
+          placement: extra.placement || lead.placement,
+          originType,
+        },
+      });
+    } catch (err: any) {
+      console.error('Attribution attach failed (non-blocking):', err?.message || err);
+    }
+  }
+
+  private async recordLeadEvent(
+    eventName: string,
+    lead: any,
+    eventOrigin: 'web' | 'crm_server' | 'meta_webhook' | 'google_ads_webhook' = 'crm_server',
+    value?: number,
+  ): Promise<void> {
+    try {
+      if (!this.touchpointCollector || !lead) return;
+      const suffix =
+        eventName === 'generate_lead'
+          ? 'init'
+          : `${lead.status || 'upd'}_${lead.qualification?.qualifiedAt ? 'q' : ''}`;
+      await this.touchpointCollector.recordConversionEvent({
+        eventId: `${eventName}_${lead.leadId || lead._id}_${suffix}`,
+        eventName,
+        eventOrigin,
+        leadObjectId: lead._id,
+        crmLeadId: lead.leadId,
+        visitorId: lead.visitorId,
+        source: lead.utmSource || lead.source,
+        medium: lead.utmMedium,
+        campaign: lead.utmCampaign || lead.campaignName,
+        serviceCategory: lead.serviceCategory,
+        formType: lead.formType,
+        value,
+        currency: 'INR',
+      });
+    } catch (err: any) {
+      console.error('Conversion event record failed (non-blocking):', err?.message || err);
+    }
+  }
 
   private enqueueMarketingSync(lead: any): void {
     if (!this.marketingSyncService || !lead) return;
@@ -287,6 +361,71 @@ export class LeadsService {
       body.platform ||
       (utmSource ? String(utmSource).trim() : source === LeadSource.WEBSITE ? 'website_form' : source);
 
+    const visitorId = body.visitorId || body.visitor_id || undefined;
+    const originType = body.originType || (source === LeadSource.WEBSITE ? 'website_form' : source);
+    const utmId = body.utm_id || body.utmId || undefined;
+    const gclid = body.gclid || undefined;
+    const gbraid = body.gbraid || undefined;
+    const wbraid = body.wbraid || undefined;
+    const fbclid = body.fbclid || undefined;
+    const placement = body.placement || undefined;
+    const landingPath = body.landingPath || body.landing_path || undefined;
+    const referrerHost = body.referrerHost || body.referrer_host || undefined;
+    const serviceCategory = body.serviceCategory || body.service_category || body.service || undefined;
+    const formType = body.formType || body.form_type || undefined;
+
+    // Duplicate lead policy: preserve original lead & firstTouch, update latestTouch & touchpoints
+    const dupConds: any[] = [];
+    if (cleanPhone && cleanPhone.length === 10) {
+      const phoneRegex = new RegExp(cleanPhone);
+      dupConds.push({ phone: { $regex: phoneRegex } }, { whatsapp: { $regex: phoneRegex } });
+    }
+    if (email) {
+      dupConds.push({
+        email: new RegExp(`^${email.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&')}$`, 'i'),
+      });
+    }
+    if (dupConds.length > 0 && typeof this.leadModel.findOne === 'function') {
+      const existingPublicLead = await this.leadModel.findOne({ $or: dupConds });
+      if (existingPublicLead && typeof existingPublicLead.save === 'function') {
+        if (visitorId && !existingPublicLead.visitorId) existingPublicLead.visitorId = visitorId;
+        if (!existingPublicLead.utmSource && utmSource) existingPublicLead.utmSource = String(utmSource).trim();
+        if (!existingPublicLead.utmMedium && utmMedium) existingPublicLead.utmMedium = String(utmMedium).trim();
+        if (!existingPublicLead.utmCampaign && utmCampaign) existingPublicLead.utmCampaign = String(utmCampaign).trim();
+        if (!existingPublicLead.gclid && gclid) existingPublicLead.gclid = gclid;
+        if (!existingPublicLead.fbclid && fbclid) existingPublicLead.fbclid = fbclid;
+        existingPublicLead.notes = existingPublicLead.notes || [];
+        existingPublicLead.notes.push({
+          _id: new Types.ObjectId(),
+          text: `Repeat website enquiry received${utmCampaign ? ` (Campaign: ${utmCampaign})` : ''}`,
+          createdAt: new Date(),
+        } as any);
+        const savedDup = await existingPublicLead.save();
+        await this.attachLeadAttribution(savedDup, originType, {
+          visitorId,
+          source: utmSource || source,
+          medium: utmMedium,
+          campaign: utmCampaign,
+          content: utmContent,
+          term: utmTerm,
+          utmId,
+          landingPath,
+          referrerHost,
+          gclid,
+          gbraid,
+          wbraid,
+          fbclid,
+          placement,
+          consentStatus: body.consentStatus,
+          consentVersion: body.consentVersion,
+        });
+        await this.recordLeadEvent('generate_lead', savedDup, 'crm_server');
+        this.enqueueSheetsSync(savedDup, 'update');
+        this.enqueueMarketingSync(savedDup);
+        return savedDup;
+      }
+    }
+
     // Auto-generate leadId
     const leadId = await this.generateLeadId();
     const assignee = this.leadRoundRobinService ? await this.leadRoundRobinService.getNextAssignee() : null;
@@ -302,6 +441,18 @@ export class LeadsService {
       city,
       source,
       platform,
+      originType,
+      visitorId,
+      utmId,
+      gclid,
+      gbraid,
+      wbraid,
+      fbclid,
+      placement,
+      landingPath,
+      referrerHost,
+      serviceCategory,
+      formType,
       campaignId: body.campaignId || body.campaign_id || undefined,
       campaignName: body.campaignName || body.campaign_name || utmCampaign || undefined,
       adSetId: body.adSetId || body.adset_id || body.adGroupId || body.adgroup_id || undefined,
@@ -333,6 +484,12 @@ export class LeadsService {
     await this.syncLeadsToWhatsappInbox([savedLead]);
     this.enqueueSheetsSync(savedLead, 'create');
     this.enqueueMarketingSync(savedLead);
+    await this.attachLeadAttribution(savedLead, originType, {
+      visitorId,
+      consentStatus: body.consentStatus,
+      consentVersion: body.consentVersion,
+    });
+    await this.recordLeadEvent('generate_lead', savedLead, 'crm_server');
 
     // Trigger realtime notification to assigned rep & admin / management team
     try {
@@ -508,6 +665,13 @@ export class LeadsService {
     await this.syncLeadsToWhatsappInbox([savedLead]);
     this.enqueueSheetsSync(savedLead, 'create');
     this.enqueueMarketingSync(savedLead);
+    await this.attachLeadAttribution(savedLead, 'google_ads_lead_form', {
+      source: 'google',
+      medium: 'cpc',
+      campaign: payload?.campaign_name || payload?.utm_campaign,
+      gclid: payload?.gclid,
+    });
+    await this.recordLeadEvent('generate_lead', savedLead, 'google_ads_webhook');
 
     try {
       if (assignee) {
@@ -597,6 +761,9 @@ export class LeadsService {
     await this.syncLeadsToWhatsappInbox([saved]);
     this.enqueueSheetsSync(saved, 'create', payload, user);
     this.enqueueMarketingSync(saved);
+    const manualOrigin = createLeadDto.originType || (saved.source === 'website' ? 'website_form' : 'manual');
+    await this.attachLeadAttribution(saved, manualOrigin);
+    await this.recordLeadEvent('generate_lead', saved, 'crm_server');
     return saved;
   }
 
@@ -824,6 +991,9 @@ export class LeadsService {
 
     if (lead.status === LeadStatus.WON) {
       await this.autoCreateClientFromWonLead(lead, userId);
+      if (existing.status !== LeadStatus.WON) {
+        await this.recordLeadEvent('close_convert_lead', lead, 'crm_server', lead.estimatedValue || 0);
+      }
     }
 
     this.enqueueSheetsSync(lead, 'update', payload, user);
@@ -867,6 +1037,9 @@ export class LeadsService {
 
     if (lead.status === LeadStatus.WON) {
       await this.autoCreateClientFromWonLead(lead, userId);
+      if (oldStatus !== LeadStatus.WON) {
+        await this.recordLeadEvent('close_convert_lead', lead, 'crm_server', lead.estimatedValue || 0);
+      }
     }
 
     this.enqueueSheetsSync(lead, 'update', { status }, userId ? { _id: userId } : undefined);
@@ -1145,6 +1318,8 @@ export class LeadsService {
     for (const saved of createdLeads) {
       this.enqueueSheetsSync(saved, 'create', {}, user);
       this.enqueueMarketingSync(saved);
+      void this.attachLeadAttribution(saved, saved.source === 'website' ? 'website_form' : 'csv_import');
+      void this.recordLeadEvent('generate_lead', saved, 'crm_server');
     }
 
     return { importedCount: createdLeads.length, skippedCount, data: createdLeads };
@@ -1235,12 +1410,16 @@ export class LeadsService {
 
     // 4. Update status if provided
     if (body.status && Object.values(LeadStatus).includes(body.status as LeadStatus)) {
+      const prevStatus = lead.status;
       if (lead.status !== body.status) {
         lead.statusUpdatedAt = new Date();
       }
       lead.status = body.status;
       if (body.status === LeadStatus.WON && !lead.isConverted) {
         await this.autoCreateClientFromWonLead(lead, user._id?.toString() || '');
+        if (prevStatus !== LeadStatus.WON) {
+          await this.recordLeadEvent('close_convert_lead', lead, 'crm_server', lead.estimatedValue || 0);
+        }
       }
     }
 
@@ -1277,5 +1456,95 @@ export class LeadsService {
     const res = await this.leadModel.deleteMany({ _id: { $in: ids } });
     this.marketingSyncService?.enqueueDelete(ids);
     return { count: res.deletedCount || 0 };
+  }
+
+  async qualifyLead(id: string, dto: QualifyLeadDto, user: any): Promise<any> {
+    const lead = await this.leadModel.findById(id);
+    if (!lead) throw new NotFoundException('Lead not found');
+
+    const role = String(user?.role || '').toLowerCase();
+    const uId = String(user?._id || user?.id || '');
+    if (
+      role === 'sales' &&
+      String(lead.assignedTo || '') !== uId &&
+      String(lead.createdBy || '') !== uId
+    ) {
+      throw new ForbiddenException('You can only qualify leads assigned to or created by you');
+    }
+
+    const wasQualified = Boolean(lead.qualification?.isQualified);
+    lead.qualification = {
+      isQualified: Boolean(dto.isQualified),
+      contactable: Boolean(dto.contactable),
+      relevantServiceNeed: Boolean(dto.relevantServiceNeed),
+      budgetFit: Boolean(dto.budgetFit),
+      decisionAuthority: Boolean(dto.decisionAuthority),
+      timeline: dto.timeline || '',
+      qualifiedBy: uId && Types.ObjectId.isValid(uId) ? new Types.ObjectId(uId) : undefined,
+      qualifiedAt: dto.isQualified ? new Date() : undefined,
+      notes: dto.notes || '',
+    };
+    if (dto.serviceCategory) {
+      lead.serviceCategory = dto.serviceCategory;
+    }
+
+    if (dto.isQualified && ['new', 'assigned', 'contacted', 'followup'].includes(lead.status)) {
+      lead.status = LeadStatus.INTERESTED;
+      lead.statusUpdatedAt = new Date();
+    }
+
+    lead.notes = lead.notes || [];
+    lead.notes.push({
+      _id: new Types.ObjectId(),
+      text: `Sales Qualification marked ${dto.isQualified ? 'QUALIFIED' : 'NOT QUALIFIED'}${dto.notes ? ` — ${dto.notes}` : ''}`,
+      createdBy: uId && Types.ObjectId.isValid(uId) ? new Types.ObjectId(uId) : (undefined as any),
+      createdAt: new Date(),
+    } as any);
+
+    const saved = await lead.save();
+    this.enqueueMarketingSync(saved);
+
+    if (dto.isQualified && !wasQualified) {
+      await this.recordLeadEvent('qualify_lead', saved, 'crm_server', saved.estimatedValue || 0);
+    }
+    return this.findOne(id);
+  }
+
+  async bookAppointment(id: string, dto: BookAppointmentDto, user: any): Promise<any> {
+    const lead = await this.leadModel.findById(id);
+    if (!lead) throw new NotFoundException('Lead not found');
+
+    const role = String(user?.role || '').toLowerCase();
+    const uId = String(user?._id || user?.id || '');
+    if (
+      role === 'sales' &&
+      String(lead.assignedTo || '') !== uId &&
+      String(lead.createdBy || '') !== uId
+    ) {
+      throw new ForbiddenException('You can only book appointments for your own leads');
+    }
+
+    const apptDate = new Date(dto.appointmentDate);
+    lead.appointmentBookedAt = apptDate;
+    lead.appointmentNotes = dto.notes || '';
+    if (dto.meetingMode) {
+      lead.meetingMode = dto.meetingMode;
+    }
+    if (!lead.nextFollowup) {
+      lead.nextFollowup = apptDate;
+    }
+
+    lead.notes = lead.notes || [];
+    lead.notes.push({
+      _id: new Types.ObjectId(),
+      text: `Appointment booked for ${apptDate.toLocaleString('en-IN')}${dto.notes ? ` — ${dto.notes}` : ''}`,
+      createdBy: uId && Types.ObjectId.isValid(uId) ? new Types.ObjectId(uId) : (undefined as any),
+      createdAt: new Date(),
+    } as any);
+
+    const saved = await lead.save();
+    this.enqueueMarketingSync(saved);
+    await this.recordLeadEvent('appointment_booked', saved, 'crm_server');
+    return this.findOne(id);
   }
 }

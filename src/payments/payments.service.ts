@@ -1,11 +1,15 @@
-import { Injectable, NotFoundException, ForbiddenException } from '@nestjs/common';
+import { Injectable, NotFoundException, ForbiddenException, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { Payment, PaymentDocument } from './schemas/payment.schema';
+import { TouchpointCollectorService } from '../attribution/services/touchpoint-collector.service';
 
 @Injectable()
 export class PaymentsService {
-  constructor(@InjectModel(Payment.name) private paymentModel: Model<PaymentDocument>) {}
+  constructor(
+    @InjectModel(Payment.name) private paymentModel: Model<PaymentDocument>,
+    @Optional() private readonly touchpointCollector?: TouchpointCollectorService,
+  ) {}
 
   private async generatePaymentNo(): Promise<string> {
     const year = new Date().getFullYear();
@@ -53,7 +57,20 @@ export class PaymentsService {
     if (dto.quotation) payload.quotation = new Types.ObjectId(dto.quotation);
 
     const payment = new this.paymentModel(payload);
-    return payment.save();
+    const saved = await payment.save();
+    if (this.touchpointCollector && saved.receivedAmount > 0) {
+      void this.touchpointCollector
+        .recordConversionEvent({
+          eventId: `payment_${saved._id}_${saved.receivedAmount}`,
+          eventName: 'payment_received',
+          eventOrigin: 'crm_server',
+          leadObjectId: saved.lead,
+          value: saved.receivedAmount,
+          currency: 'INR',
+        })
+        .catch(() => {});
+    }
+    return saved;
   }
 
   async findAll(query: any, user?: any): Promise<{ payments: PaymentDocument[]; total: number }> {
@@ -163,6 +180,22 @@ export class PaymentsService {
 
     const updated = await this.paymentModel.findByIdAndUpdate(id, payload, { returnDocument: 'after' });
     if (!updated) throw new NotFoundException('Payment record not found');
+    if (
+      this.touchpointCollector &&
+      updated.receivedAmount > 0 &&
+      updated.receivedAmount !== existing.receivedAmount
+    ) {
+      void this.touchpointCollector
+        .recordConversionEvent({
+          eventId: `payment_${updated._id}_${updated.receivedAmount}`,
+          eventName: 'payment_received',
+          eventOrigin: 'crm_server',
+          leadObjectId: updated.lead,
+          value: updated.receivedAmount,
+          currency: 'INR',
+        })
+        .catch(() => {});
+    }
     return updated;
   }
 

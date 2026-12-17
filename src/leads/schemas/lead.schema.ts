@@ -268,6 +268,66 @@ export class Lead {
 
   @Prop({ trim: true })
   utmTerm?: string;
+
+  // Additive Website Traffic & Multi-Touch Attribution Fields
+  @Prop({ trim: true, index: true })
+  originType?: string; // 'website_form' | 'meta_instant_form' | 'google_ads_lead_form' | 'manual' | 'call' | 'whatsapp' | 'google_sheet' | 'csv_import'
+
+  @Prop({ trim: true })
+  utmId?: string;
+
+  @Prop({ trim: true })
+  gclid?: string;
+
+  @Prop({ trim: true })
+  gbraid?: string;
+
+  @Prop({ trim: true })
+  wbraid?: string;
+
+  @Prop({ trim: true })
+  fbclid?: string;
+
+  @Prop({ trim: true })
+  placement?: string;
+
+  @Prop({ trim: true, index: true })
+  visitorId?: string;
+
+  @Prop({ trim: true })
+  landingPath?: string;
+
+  @Prop({ trim: true })
+  referrerHost?: string;
+
+  @Prop({ trim: true })
+  serviceCategory?: string;
+
+  @Prop({ trim: true })
+  formType?: string;
+
+  @Prop({ type: Types.ObjectId, ref: 'LeadAttribution' })
+  attributionRef?: Types.ObjectId;
+
+  @Prop({ type: Object })
+  qualification?: {
+    isQualified: boolean;
+    qualifiedAt?: Date;
+    qualifiedBy?: Types.ObjectId;
+    qualifiedByName?: string;
+    contactable?: boolean;
+    relevantServiceNeed?: boolean;
+    budgetFit?: boolean;
+    decisionAuthority?: boolean;
+    timeline?: string;
+    notes?: string;
+  };
+
+  @Prop({ type: Date })
+  appointmentBookedAt?: Date;
+
+  @Prop({ trim: true })
+  appointmentNotes?: string;
 }
 
 export const LeadSchema = SchemaFactory.createForClass(Lead);

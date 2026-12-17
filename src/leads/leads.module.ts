@@ -13,6 +13,7 @@ import { WhatsappConversation, WhatsappConversationSchema } from '../whatsapp-ca
 import { NotificationsModule } from '../notifications/notifications.module';
 import { GoogleSheetsModule } from '../google-sheets/google-sheets.module';
 import { MarketingModule } from '../marketing/marketing.module';
+import { AttributionModule } from '../attribution/attribution.module';
 
 @Module({
   imports: [
@@ -28,6 +29,7 @@ import { MarketingModule } from '../marketing/marketing.module';
     NotificationsModule,
     GoogleSheetsModule,
     MarketingModule,
+    AttributionModule,
   ],
   controllers: [LeadsController],
   providers: [LeadsService, LeadRoundRobinService],

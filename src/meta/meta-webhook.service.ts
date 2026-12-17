@@ -12,6 +12,8 @@ import { MetaWebhookPayload, MappedMetaLeadData, MetaLeadGraphResponse } from '.
 import { WhatsappInboxService } from '../whatsapp-campaigns/services/whatsapp-inbox.service';
 import { WhatsappCampaignsService } from '../whatsapp-campaigns/services/whatsapp-campaigns.service';
 import { MarketingSyncService } from '../marketing/services/marketing-sync.service';
+import { AttributionEngineService } from '../attribution/services/attribution-engine.service';
+import { TouchpointCollectorService } from '../attribution/services/touchpoint-collector.service';
 
 function sanitizePhone(phoneStr?: string): string {
   if (!phoneStr) return '';
@@ -39,6 +41,8 @@ export class MetaWebhookService {
     @Optional() @Inject(forwardRef(() => WhatsappInboxService)) private readonly whatsappInboxService?: WhatsappInboxService,
     @Optional() @Inject(forwardRef(() => WhatsappCampaignsService)) private readonly whatsappCampaignsService?: WhatsappCampaignsService,
     @Optional() private readonly marketingSyncService?: MarketingSyncService,
+    @Optional() private readonly attributionEngine?: AttributionEngineService,
+    @Optional() private readonly touchpointCollector?: TouchpointCollectorService,
   ) {}
 
   private async resolveAutoAssignee(): Promise<RoundRobinAssignee | null> {
@@ -484,6 +488,24 @@ export class MetaWebhookService {
 
       const enrichedLead = await existingLeadByContact.save();
       this.marketingSyncService?.enqueueSync(enrichedLead);
+      if (this.attributionEngine) {
+        void this.attributionEngine
+          .attachAttributionToLead({
+            lead: enrichedLead,
+            originType: 'meta_instant_form',
+            signal: {
+              source: mapped.platform || 'meta',
+              medium: 'paid_social',
+              campaign: mapped.campaignName,
+              content: mapped.adName,
+              utmId: mapped.campaignId,
+              adId: mapped.adId,
+              adsetId: mapped.adSetId,
+              originType: 'meta_instant_form',
+            },
+          })
+          .catch(() => {});
+      }
       return enrichedLead;
     }
 
@@ -539,6 +561,38 @@ export class MetaWebhookService {
     try {
       savedLead = await newLead.save();
       this.marketingSyncService?.enqueueSync(savedLead);
+      if (this.attributionEngine) {
+        void this.attributionEngine
+          .attachAttributionToLead({
+            lead: savedLead,
+            originType: 'meta_instant_form',
+            signal: {
+              source: mapped.platform || 'meta',
+              medium: 'paid_social',
+              campaign: mapped.campaignName,
+              content: mapped.adName,
+              utmId: mapped.campaignId,
+              adId: mapped.adId,
+              adsetId: mapped.adSetId,
+              originType: 'meta_instant_form',
+            },
+          })
+          .catch(() => {});
+      }
+      if (this.touchpointCollector) {
+        void this.touchpointCollector
+          .recordConversionEvent({
+            eventId: `generate_lead_meta_${savedLead.metaLeadId || savedLead.leadId}`,
+            eventName: 'generate_lead',
+            eventOrigin: 'meta_webhook',
+            leadObjectId: savedLead._id,
+            crmLeadId: savedLead.leadId,
+            source: mapped.platform || 'meta',
+            medium: 'paid_social',
+            campaign: mapped.campaignName,
+          })
+          .catch(() => {});
+      }
       this.logger.log(
         `Created new CRM Lead from Facebook Lead Ad: ${savedLead.leadId} (${savedLead.name})${assignee ? ` -> Assigned to ${assignee.name}` : ''}`,
       );
