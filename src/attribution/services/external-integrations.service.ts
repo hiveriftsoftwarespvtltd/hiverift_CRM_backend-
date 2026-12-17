@@ -14,6 +14,7 @@ import { UpdateIntegrationConfigDto } from '../dto/integration-config.dto';
 import { decryptSecret, encryptSecret } from '../../google-sheets/utils/google-crypto.util';
 import { ChannelClassifierService } from './channel-classifier.service';
 import { AuditService } from '../../audit/audit.service';
+import { User, UserDocument } from '../../users/schemas/user.schema';
 
 export const TRACKING_PROVIDERS = [
   'ga4',
@@ -37,6 +38,9 @@ export class ExternalIntegrationsService {
     private readonly configService: ConfigService,
     private readonly classifier: ChannelClassifierService,
     @Optional() private readonly auditService?: AuditService,
+    @Optional()
+    @InjectModel(User.name)
+    private readonly userModel?: Model<UserDocument>,
   ) {}
 
   private getEncryptionKey(): string {
@@ -78,10 +82,41 @@ export class ExternalIntegrationsService {
     };
   }
 
+  private normalizeAllowedUserIds(raw: any): string[] {
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<string>();
+    for (const item of raw) {
+      const id = String(item || '').trim();
+      if (id && Types.ObjectId.isValid(id)) {
+        seen.add(id);
+      }
+    }
+    return Array.from(seen);
+  }
+
+  private normalizePolicy(meta?: Record<string, any>): {
+    marketingEditMode: 'admin_only' | 'specific_employees' | 'department_head' | 'marketing_team';
+    allowedMarketingUserIds: string[];
+  } {
+    const rawMode = String(meta?.marketingEditMode || 'admin_only');
+    const marketingEditMode = (
+      ['admin_only', 'specific_employees', 'department_head', 'marketing_team'].includes(rawMode)
+        ? rawMode
+        : 'admin_only'
+    ) as 'admin_only' | 'specific_employees' | 'department_head' | 'marketing_team';
+    return {
+      marketingEditMode,
+      allowedMarketingUserIds: this.normalizeAllowedUserIds(meta?.allowedMarketingUserIds),
+    };
+  }
+
   private canUserModifyProvider(
     user: any,
     provider: string,
-    marketingEditMode: string,
+    policy: {
+      marketingEditMode: string;
+      allowedMarketingUserIds: string[];
+    },
   ): boolean {
     const role = String(user?.role || '').toLowerCase().trim();
     if (['admin', 'management', 'super_admin', 'superadmin'].includes(role)) {
@@ -94,21 +129,24 @@ export class ExternalIntegrationsService {
     if (!['marketing', 'digital_marketing'].includes(role)) {
       return false;
     }
-    if (marketingEditMode === 'marketing_team') {
+    if (policy.marketingEditMode === 'marketing_team') {
       return true;
     }
-    if (marketingEditMode === 'department_head') {
+    if (policy.marketingEditMode === 'department_head') {
       return Boolean(user?.isDepartmentHead);
+    }
+    if (policy.marketingEditMode === 'specific_employees') {
+      const uid = String(user?._id || user?.id || user?.sub || '').trim();
+      return Boolean(uid && policy.allowedMarketingUserIds.includes(uid));
     }
     return false;
   }
 
-  private async getMarketingEditMode(): Promise<string> {
+  private async getMarketingEditPolicy() {
     const privacyDoc = await this.configModel
       .findOne({ provider: 'privacy' }, { configurationMetadata: 1 })
       .lean();
-    const raw = String(privacyDoc?.configurationMetadata?.marketingEditMode || 'admin_only');
-    return ['admin_only', 'department_head', 'marketing_team'].includes(raw) ? raw : 'admin_only';
+    return this.normalizePolicy(privacyDoc?.configurationMetadata);
   }
 
   async listConfigs(user?: any) {
@@ -165,18 +203,60 @@ export class ExternalIntegrationsService {
     };
 
     const privacyDoc = docs.find((d: any) => d.provider === 'privacy');
-    const rawEditMode = String(privacyDoc?.configurationMetadata?.marketingEditMode || 'admin_only');
-    const marketingEditMode = ['admin_only', 'department_head', 'marketing_team'].includes(rawEditMode)
-      ? rawEditMode
-      : 'admin_only';
+    const policy = this.normalizePolicy(privacyDoc?.configurationMetadata);
+    const role = String(user?.role || '').toLowerCase().trim();
+    const isAdmin = ['admin', 'management', 'super_admin', 'superadmin'].includes(role);
     const canEditIntegrations = user
-      ? this.canUserModifyProvider(user, 'ga4', marketingEditMode)
+      ? this.canUserModifyProvider(user, 'ga4', policy)
       : false;
+
+    let marketingEmployees: Array<{
+      _id: string;
+      name: string;
+      email: string;
+      role: string;
+      department?: string;
+      designation?: string;
+      isDepartmentHead?: boolean;
+    }> = [];
+
+    if (isAdmin && this.userModel) {
+      const mktUsers = await this.userModel
+        .find(
+          {
+            isActive: { $ne: false },
+            role: { $in: ['marketing', 'digital_marketing'] },
+          },
+          {
+            _id: 1,
+            name: 1,
+            email: 1,
+            role: 1,
+            department: 1,
+            designation: 1,
+            isDepartmentHead: 1,
+          },
+        )
+        .sort({ name: 1 })
+        .lean();
+
+      marketingEmployees = mktUsers.map((u: any) => ({
+        _id: String(u._id),
+        name: u.name || u.email || 'Unnamed Employee',
+        email: u.email || '',
+        role: u.role || 'marketing',
+        department: u.department || '',
+        designation: u.designation || '',
+        isDepartmentHead: Boolean(u.isDepartmentHead),
+      }));
+    }
 
     return {
       providers: items,
       envStatus,
-      marketingEditMode,
+      marketingEditMode: policy.marketingEditMode,
+      allowedMarketingUserIds: isAdmin ? policy.allowedMarketingUserIds : [],
+      marketingEmployees,
       canEditIntegrations,
     };
   }
@@ -187,8 +267,8 @@ export class ExternalIntegrationsService {
       throw new BadRequestException(`Unsupported integration provider: ${provider}`);
     }
 
-    const marketingEditMode = await this.getMarketingEditMode();
-    if (!this.canUserModifyProvider(user, cleanProvider, marketingEditMode)) {
+    const policy = await this.getMarketingEditPolicy();
+    if (!this.canUserModifyProvider(user, cleanProvider, policy)) {
       throw new ForbiddenException(
         cleanProvider === 'privacy'
           ? 'Only Admin / Super Admin can update privacy & integration access policies.'
@@ -232,12 +312,20 @@ export class ExternalIntegrationsService {
         ...(existing?.configurationMetadata || {}),
         ...dto.configurationMetadata,
       };
-      if (
-        cleanProvider === 'privacy' &&
-        nextMeta.marketingEditMode !== undefined &&
-        !['admin_only', 'department_head', 'marketing_team'].includes(String(nextMeta.marketingEditMode))
-      ) {
-        throw new BadRequestException('Invalid marketingEditMode option');
+      if (cleanProvider === 'privacy') {
+        if (
+          nextMeta.marketingEditMode !== undefined &&
+          !['admin_only', 'specific_employees', 'department_head', 'marketing_team'].includes(
+            String(nextMeta.marketingEditMode),
+          )
+        ) {
+          throw new BadRequestException('Invalid marketingEditMode option');
+        }
+        if (nextMeta.allowedMarketingUserIds !== undefined) {
+          nextMeta.allowedMarketingUserIds = this.normalizeAllowedUserIds(
+            nextMeta.allowedMarketingUserIds,
+          );
+        }
       }
       updateData.configurationMetadata = nextMeta;
     }
@@ -304,8 +392,8 @@ export class ExternalIntegrationsService {
   async syncProviderMetrics(provider: string, startDate?: string, endDate?: string, user?: any) {
     const cleanProvider = String(provider || '').toLowerCase().trim();
     if (user) {
-      const marketingEditMode = await this.getMarketingEditMode();
-      if (!this.canUserModifyProvider(user, cleanProvider, marketingEditMode)) {
+      const policy = await this.getMarketingEditPolicy();
+      if (!this.canUserModifyProvider(user, cleanProvider, policy)) {
         throw new ForbiddenException(
           'Integration Sync is currently locked to Admin / Super Admin. Ask Admin to grant Marketing access.',
         );

@@ -398,14 +398,39 @@ describe('HiveRift Attribution Engine & Analytics Suite', () => {
   });
 
   describe('ExternalIntegrationsService Admin-Controlled Marketing Access Policy', () => {
-    it('enforces admin_only, department_head, and marketing_team modes while keeping privacy Admin-only', async () => {
+    it('enforces admin_only, specific_employees, department_head, and marketing_team modes while keeping privacy Admin-only', async () => {
       let currentMode = 'admin_only';
+      let currentAllowedIds: string[] = [];
+      const mktMember = { _id: new Types.ObjectId(), role: 'marketing', isDepartmentHead: false };
+      const otherMktMember = { _id: new Types.ObjectId(), role: 'marketing', isDepartmentHead: false };
+      const mktHead = { _id: new Types.ObjectId(), role: 'marketing', isDepartmentHead: true };
+      const adminUser = { _id: new Types.ObjectId(), role: 'admin' };
+
       const configModelMock: any = {
+        find: jest.fn(() => ({
+          select: jest.fn().mockReturnValue({
+            lean: jest.fn().mockResolvedValue([
+              {
+                provider: 'privacy',
+                configurationMetadata: {
+                  marketingEditMode: currentMode,
+                  allowedMarketingUserIds: currentAllowedIds,
+                },
+              },
+            ]),
+          }),
+        })),
         findOne: jest.fn((filter: any) => ({
           select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue(null) }),
           lean: jest.fn().mockResolvedValue(
             filter?.provider === 'privacy'
-              ? { provider: 'privacy', configurationMetadata: { marketingEditMode: currentMode } }
+              ? {
+                  provider: 'privacy',
+                  configurationMetadata: {
+                    marketingEditMode: currentMode,
+                    allowedMarketingUserIds: currentAllowedIds,
+                  },
+                }
               : null,
           ),
         })),
@@ -416,23 +441,52 @@ describe('HiveRift Attribution Engine & Analytics Suite', () => {
         })),
       };
 
+      const userModelMock: any = {
+        find: jest.fn(() => ({
+          sort: jest.fn().mockReturnValue({
+            lean: jest.fn().mockResolvedValue([
+              {
+                _id: mktMember._id,
+                name: 'VVVV',
+                email: 'vvvv@example.com',
+                role: 'marketing',
+                department: 'Marketing and Lead Tracking',
+                isDepartmentHead: false,
+              },
+            ]),
+          }),
+        })),
+      };
+
       const svc = new ExternalIntegrationsService(
         configModelMock,
         {} as any,
         mockConfigService,
         classifier,
+        undefined,
+        userModelMock,
       );
 
-      const mktMember = { _id: new Types.ObjectId(), role: 'marketing', isDepartmentHead: false };
-      const mktHead = { _id: new Types.ObjectId(), role: 'marketing', isDepartmentHead: true };
-      const adminUser = { _id: new Types.ObjectId(), role: 'admin' };
-
-      // 1. Default admin_only: marketing user blocked
+      // 1. Default admin_only: marketing user blocked; Admin receives marketingEmployees list
       await expect(svc.updateConfig('ga4', { measurementId: 'G-TEST1234' }, mktMember)).rejects.toThrow(
         ForbiddenException,
       );
+      const adminList = await svc.listConfigs(adminUser);
+      expect(adminList.marketingEmployees).toHaveLength(1);
+      expect(adminList.marketingEmployees[0].name).toBe('VVVV');
+      const mktList = await svc.listConfigs(mktMember);
+      expect(mktList.marketingEmployees).toHaveLength(0);
 
-      // 2. department_head: only marketing head allowed, regular member blocked
+      // 2. specific_employees: ONLY named employee allowed, other marketing member blocked
+      currentMode = 'specific_employees';
+      currentAllowedIds = [String(mktMember._id)];
+      const namedRes = await svc.updateConfig('ga4', { measurementId: 'G-NAMED1' }, mktMember);
+      expect(namedRes?.measurementId).toBe('G-NAMED1');
+      await expect(
+        svc.updateConfig('ga4', { measurementId: 'G-OTHER' }, otherMktMember),
+      ).rejects.toThrow(ForbiddenException);
+
+      // 3. department_head: only marketing head allowed, regular member blocked
       currentMode = 'department_head';
       await expect(svc.updateConfig('ga4', { measurementId: 'G-TEST1234' }, mktMember)).rejects.toThrow(
         ForbiddenException,
@@ -440,7 +494,7 @@ describe('HiveRift Attribution Engine & Analytics Suite', () => {
       const headRes = await svc.updateConfig('ga4', { measurementId: 'G-TEST1234' }, mktHead);
       expect(headRes?.measurementId).toBe('G-TEST1234');
 
-      // 3. marketing_team: marketing employee can edit ga4, but still cannot modify privacy policy
+      // 4. marketing_team: marketing employee can edit ga4, but still cannot modify privacy policy
       currentMode = 'marketing_team';
       const empRes = await svc.updateConfig('gtm', { containerId: 'GTM-123456' }, mktMember);
       expect(empRes?.containerId).toBe('GTM-123456');
@@ -448,13 +502,19 @@ describe('HiveRift Attribution Engine & Analytics Suite', () => {
         svc.updateConfig('privacy', { configurationMetadata: { marketingEditMode: 'admin_only' } }, mktMember),
       ).rejects.toThrow(ForbiddenException);
 
-      // 4. Admin can always update privacy access policy
+      // 5. Admin can always update privacy access policy with normalized allowedMarketingUserIds
       const adminRes = await svc.updateConfig(
         'privacy',
-        { configurationMetadata: { marketingEditMode: 'marketing_team' } },
+        {
+          configurationMetadata: {
+            marketingEditMode: 'specific_employees',
+            allowedMarketingUserIds: [String(mktMember._id), 'invalid-id'],
+          },
+        },
         adminUser,
       );
-      expect(adminRes?.configurationMetadata?.marketingEditMode).toBe('marketing_team');
+      expect(adminRes?.configurationMetadata?.marketingEditMode).toBe('specific_employees');
+      expect(adminRes?.configurationMetadata?.allowedMarketingUserIds).toEqual([String(mktMember._id)]);
     });
   });
 });
