@@ -74,6 +74,9 @@ export class MarketingLeadTracking {
   @Prop({ required: true, trim: true, index: true })
   current_status: string;
 
+  @Prop({ trim: true })
+  lost_reason?: string;
+
   @Prop({ type: Date, required: true })
   status_updated_at: Date;
 

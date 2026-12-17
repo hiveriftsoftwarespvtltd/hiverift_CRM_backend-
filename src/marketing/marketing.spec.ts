@@ -87,7 +87,8 @@ describe('Marketing Lead Tracking Module', () => {
         ad_id: 'ad_789',
         ad_name: 'Video Ad 1',
         lead_created_at: new Date('2026-04-01T10:00:00.000Z'),
-        current_status: 'Interested',
+        current_status: 'Lost',
+        lost_reason: 'Price / Budget Constraint',
         status_updated_at: new Date('2026-04-02T11:00:00.000Z'),
         last_synced_at: new Date('2026-04-02T11:01:00.000Z'),
         // Sensitive PII fields that MUST never survive serialization
@@ -107,6 +108,7 @@ describe('Marketing Lead Tracking Module', () => {
       const sanitized = serializeMarketingTrackingRecord(dirtyDoc);
       expect(Object.keys(sanitized).sort()).toEqual([...MARKETING_PUBLIC_FIELDS].sort());
       expect(sanitized.lead_name).toBe('Rohan Mehta');
+      expect(sanitized.lost_reason).toBe('Price / Budget Constraint');
 
       for (const forbidden of FORBIDDEN_PII_KEYS) {
         expect((sanitized as any)[forbidden]).toBeUndefined();
@@ -241,6 +243,7 @@ describe('Marketing Lead Tracking Module', () => {
         ad_name: 'Responsive Search Ad',
         lead_created_at: new Date('2026-04-05T09:00:00.000Z'),
         current_status: 'Converted',
+        lost_reason: null,
         status_updated_at: new Date('2026-04-06T12:00:00.000Z'),
         last_synced_at: new Date('2026-04-06T12:00:05.000Z'),
       };
@@ -317,6 +320,20 @@ describe('Marketing Lead Tracking Module', () => {
         isConverted: false,
         createdAt: new Date('2026-04-03T10:00:00.000Z'),
       });
+
+      const syncedLost = await syncService.upsertFromSafeLeadProjection({
+        _id: new Types.ObjectId(),
+        leadId: 'LEAD-0089',
+        name: 'Lost Prospect',
+        source: 'meta',
+        platform: 'fb',
+        status: LeadStatus.LOST,
+        lostReason: 'Not looking anymore',
+        isConverted: false,
+        createdAt: new Date('2026-04-04T10:00:00.000Z'),
+      });
+      expect((syncedLost as any).current_status).toBe('Lost');
+      expect((syncedLost as any).lost_reason).toBe('Not looking anymore');
 
       expect(synced).toBeTruthy();
       expect((synced as any).marketing_reference).toBe('MKT-11223344');

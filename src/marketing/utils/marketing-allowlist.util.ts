@@ -20,6 +20,7 @@ export const MARKETING_PUBLIC_FIELDS = [
   'ad_name',
   'lead_created_at',
   'current_status',
+  'lost_reason',
   'status_updated_at',
   'last_synced_at',
 ] as const;
@@ -39,6 +40,7 @@ export interface MarketingLeadPublicRecord {
   ad_name: string | null;
   lead_created_at: Date | string;
   current_status: string;
+  lost_reason: string | null;
   status_updated_at: Date | string;
   last_synced_at: Date | string;
 }
@@ -59,6 +61,7 @@ export function serializeMarketingTrackingRecord(doc: any): MarketingLeadPublicR
     ad_name: doc?.ad_name ?? null,
     lead_created_at: doc?.lead_created_at ?? null,
     current_status: doc?.current_status ?? 'New',
+    lost_reason: doc?.lost_reason ?? null,
     status_updated_at: doc?.status_updated_at ?? null,
     last_synced_at: doc?.last_synced_at ?? null,
   };

@@ -33,6 +33,7 @@ const SAFE_LEAD_PROJECTION = {
   utmContent: 1,
   utmTerm: 1,
   status: 1,
+  lostReason: 1,
   isConverted: 1,
   statusUpdatedAt: 1,
   isArchived: 1,
@@ -194,6 +195,10 @@ export class MarketingSyncService {
       lead_created_at: leadCreatedAt,
       raw_crm_status: String(safeLead.status || 'new').trim().toLowerCase(),
       current_status: currentStatus,
+      lost_reason:
+        (currentStatus === 'Lost' || currentStatus === 'Invalid') && safeLead.lostReason
+          ? String(safeLead.lostReason).trim()
+          : null,
       status_updated_at: statusUpdatedAt,
       is_archived: Boolean(safeLead.isArchived),
       is_deleted: false,
