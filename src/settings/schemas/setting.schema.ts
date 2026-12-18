@@ -17,7 +17,7 @@ export class Setting {
   @Prop({ default: '+91 8005550199' })
   companyPhone: string;
 
-  @Prop({ default: 'HiveRift Tower, Tech Park' })
+  @Prop({ default: '4th Floor, Block A, CRPF Road, Sector 8, Dwarka, New Delhi 110077' })
   companyAddress: string;
 
   @Prop({ default: 'https://hiverift.com' })

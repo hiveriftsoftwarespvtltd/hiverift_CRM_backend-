@@ -17,7 +17,7 @@ export class SettingsService {
         companyEmail: 'info@hiverift.com',
         receiverEmail: 'info@hiverift.com',
         companyPhone: '+91 8005550199',
-        companyAddress: 'HiveRift Tower, Karol Bagh, New Delhi-110005',
+        companyAddress: '4th Floor, Block A, CRPF Road, Sector 8, Dwarka, New Delhi 110077',
         companyWebsite: 'https://hiverift.com',
         currencySymbol: '₹ (INR)',
         taxRate: 18,
