@@ -847,30 +847,25 @@ export class LeadsService {
       filter.assignedTo = new Types.ObjectId(assignedTo);
     }
 
-    // Followup specific filter (overdue / today)
+    // Followup specific filter (overdue / today) using IST (+05:30) day boundaries
     if (query.followupFilter === 'overdue') {
-      const now = new Date();
-      const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+      const { start: startOfToday } = this.getIstDayBounds();
       filter.nextFollowup = { $lt: startOfToday, $ne: null };
       filter.status = { $nin: ['won', 'lost'] };
     } else if (query.followupFilter === 'today') {
-      const now = new Date();
-      const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-      const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+      const { start: startOfToday, end: endOfToday } = this.getIstDayBounds();
       filter.nextFollowup = { $gte: startOfToday, $lte: endOfToday };
       filter.status = { $nin: ['won', 'lost'] };
     }
 
-    // Date range filter
+    // Date range filter (IST +05:30 aligned to match Marketing & Dashboard)
     if (startDate || endDate) {
-      filter.createdAt = {};
-      if (startDate) {
-        filter.createdAt.$gte = new Date(startDate);
-      }
-      if (endDate) {
-        const end = new Date(endDate);
-        end.setHours(23, 59, 59, 999);
-        filter.createdAt.$lte = end;
+      const gte = startDate ? this.parseIstBoundaryDate(startDate, 'start') : null;
+      const lte = endDate ? this.parseIstBoundaryDate(endDate, 'end') : null;
+      if (gte || lte) {
+        filter.createdAt = {};
+        if (gte) filter.createdAt.$gte = gte;
+        if (lte) filter.createdAt.$lte = lte;
       }
     }
 
@@ -1147,9 +1142,28 @@ export class LeadsService {
     return this.remove(id);
   }
 
+  private getIstDayBounds(referenceDate = new Date()): { start: Date; end: Date } {
+    const ymd = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(referenceDate);
+    return {
+      start: new Date(`${ymd}T00:00:00.000+05:30`),
+      end: new Date(`${ymd}T23:59:59.999+05:30`),
+    };
+  }
+
+  private parseIstBoundaryDate(value: string, boundary: 'start' | 'end'): Date | null {
+    const trimmed = String(value || '').trim();
+    if (!trimmed) return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      const suffix = boundary === 'start' ? 'T00:00:00.000+05:30' : 'T23:59:59.999+05:30';
+      const parsed = new Date(`${trimmed}${suffix}`);
+      return Number.isNaN(parsed.getTime()) ? null : parsed;
+    }
+    const parsed = new Date(trimmed);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+
   async getStats(user?: any): Promise<any> {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const { start: todayStart, end: todayEnd } = this.getIstDayBounds();
 
     const filter: any = {};
     if (user?.role === 'sales') {
@@ -1169,8 +1183,8 @@ export class LeadsService {
       this.leadModel.countDocuments({
         ...filter,
         nextFollowup: {
-          $gte: today,
-          $lt: new Date(today.getTime() + 24 * 60 * 60 * 1000),
+          $gte: todayStart,
+          $lte: todayEnd,
         },
       }),
     ]);
@@ -1179,11 +1193,9 @@ export class LeadsService {
   }
 
   async getTodayFollowups(user?: any): Promise<LeadDocument[]> {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const tomorrow = new Date(today.getTime() + 24 * 60 * 60 * 1000);
+    const { start: todayStart, end: todayEnd } = this.getIstDayBounds();
 
-    const filter: any = { nextFollowup: { $gte: today, $lt: tomorrow } };
+    const filter: any = { nextFollowup: { $gte: todayStart, $lte: todayEnd } };
     if (user?.role === 'sales') {
       const uId = user._id ? user._id.toString() : user.id;
       filter.$or = [
