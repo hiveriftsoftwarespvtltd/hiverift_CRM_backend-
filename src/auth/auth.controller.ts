@@ -1,6 +1,7 @@
-import { Controller, Post, Body, Get, UseGuards, Req, HttpCode, Header } from '@nestjs/common';
+import { Controller, Post, Put, Body, Get, UseGuards, HttpCode, Header } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { LoginDto } from './dto/login.dto';
+import { UpdateProfileDto } from './dto/update-profile.dto';
 import { Public } from '../common/decorators/public.decorator';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -40,5 +41,12 @@ export class AuthController {
   async getMe(@CurrentUser('_id') userId: string) {
     const user = await this.authService.getMe(userId.toString());
     return { message: 'Profile fetched', data: user };
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Put('me')
+  async updateMe(@CurrentUser('_id') userId: string, @Body() dto: UpdateProfileDto) {
+    const user = await this.authService.updateProfile(userId.toString(), dto);
+    return { message: 'Profile updated successfully', data: user };
   }
 }
