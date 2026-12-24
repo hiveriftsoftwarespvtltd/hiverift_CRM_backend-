@@ -9,7 +9,7 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 @Controller('clients')
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class ClientsController {
-  constructor(private readonly clientsService: ClientsService) {}
+  constructor(private readonly clientsService: ClientsService) { }
 
   @Post()
   @Roles('admin', 'management', 'sales')
@@ -17,6 +17,7 @@ export class ClientsController {
     const client = await this.clientsService.create(dto, user._id.toString());
     return { message: 'Client created successfully', data: client };
   }
+
 
   @Get()
   @Roles('admin', 'management', 'sales', 'sub_admin')

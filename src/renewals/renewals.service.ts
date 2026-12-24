@@ -5,7 +5,7 @@ import { Renewal, RenewalDocument } from './schemas/renewal.schema';
 
 @Injectable()
 export class RenewalsService {
-  constructor(@InjectModel(Renewal.name) private renewalModel: Model<RenewalDocument>) {}
+  constructor(@InjectModel(Renewal.name) private renewalModel: Model<RenewalDocument>) { }
 
   async create(dto: any, userId: string): Promise<RenewalDocument> {
     const payload: any = {
@@ -80,7 +80,7 @@ export class RenewalsService {
     if (!renewal) throw new NotFoundException('Renewal not found');
     return renewal;
   }
-  
+
   async update(id: string, dto: any): Promise<RenewalDocument> {
     const payload = { ...dto };
     if (dto.client) payload.client = new Types.ObjectId(dto.client);

@@ -43,7 +43,7 @@ export class MetaWebhookService {
     @Optional() private readonly marketingSyncService?: MarketingSyncService,
     @Optional() private readonly attributionEngine?: AttributionEngineService,
     @Optional() private readonly touchpointCollector?: TouchpointCollectorService,
-  ) {}
+  ) { }
 
   private async resolveAutoAssignee(): Promise<RoundRobinAssignee | null> {
     if (!this.leadRoundRobinService) return null;
@@ -404,12 +404,12 @@ export class MetaWebhookService {
       messages: [chatMsgObj],
       notes: assignee
         ? [
-            {
-              _id: new Types.ObjectId(),
-              text: `Auto-assigned to ${assignee.name} via Round Robin`,
-              createdAt: new Date(),
-            },
-          ]
+          {
+            _id: new Types.ObjectId(),
+            text: `Auto-assigned to ${assignee.name} via Round Robin`,
+            createdAt: new Date(),
+          },
+        ]
         : [],
     });
 
@@ -472,7 +472,7 @@ export class MetaWebhookService {
 
     if (existingLeadByContact) {
       this.logger.log(`Duplicate Contact Detected: Lead ${existingLeadByContact.leadId} matches phone/email. Enriching with Meta attribution (metaLeadId=${leadgenId}).`);
-      
+
       // Update missing attribution without creating duplicate lead
       existingLeadByContact.metaLeadId = leadgenId;
       if (!existingLeadByContact.platform && mapped.platform) existingLeadByContact.platform = mapped.platform;
@@ -504,7 +504,7 @@ export class MetaWebhookService {
               originType: 'meta_instant_form',
             },
           })
-          .catch(() => {});
+          .catch(() => { });
       }
       return enrichedLead;
     }
@@ -577,7 +577,7 @@ export class MetaWebhookService {
               originType: 'meta_instant_form',
             },
           })
-          .catch(() => {});
+          .catch(() => { });
       }
       if (this.touchpointCollector) {
         void this.touchpointCollector
@@ -591,7 +591,7 @@ export class MetaWebhookService {
             medium: 'paid_social',
             campaign: mapped.campaignName,
           })
-          .catch(() => {});
+          .catch(() => { });
       }
       this.logger.log(
         `Created new CRM Lead from Facebook Lead Ad: ${savedLead.leadId} (${savedLead.name})${assignee ? ` -> Assigned to ${assignee.name}` : ''}`,
@@ -671,8 +671,8 @@ export class MetaWebhookService {
         cleanPhone && cleanPhone.length === 10
           ? cleanPhone
           : mapped.phone && mapped.phone !== '0000000000'
-          ? String(mapped.phone).slice(-10)
-          : lead.phone;
+            ? String(mapped.phone).slice(-10)
+            : lead.phone;
 
       if (mapped.name && mapped.name !== 'Meta Lead') lead.name = mapped.name;
       if (finalPhone && finalPhone !== '0000000000') {
@@ -696,7 +696,7 @@ export class MetaWebhookService {
             { _id: lead.assignedTo, role: 'admin' },
             { leadId: lead._id?.toString(), crmLeadId: lead.leadId, phone: finalPhone, name: lead.name },
           )
-          .catch(() => {});
+          .catch(() => { });
       }
 
       updatedCount++;

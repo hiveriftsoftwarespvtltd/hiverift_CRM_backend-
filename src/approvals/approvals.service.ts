@@ -19,7 +19,7 @@ export class ApprovalsService {
   constructor(
     @InjectModel(ApprovalRecord.name)
     private approvalModel: Model<ApprovalRecordDocument>,
-  ) {}
+  ) { }
 
   async createRequest(
     userId: string,

@@ -17,7 +17,7 @@ export class DealsService {
     @InjectModel(Client.name) private clientModel: Model<ClientDocument>,
     @InjectModel(User.name) private userModel: Model<UserDocument>,
     @Optional() private readonly touchpointCollector?: TouchpointCollectorService,
-  ) {}
+  ) { }
 
   // Standard Stage Probability Defaults
   private getStageDefaultProbability(stage: DealStage): number {
@@ -67,6 +67,8 @@ export class DealsService {
     if (dto.lead && Types.ObjectId.isValid(dto.lead)) {
       payload.lead = new Types.ObjectId(dto.lead);
     }
+
+
     if (dto.client && Types.ObjectId.isValid(dto.client)) {
       payload.client = new Types.ObjectId(dto.client);
     }
@@ -92,7 +94,7 @@ export class DealsService {
           value: savedDeal.amount || 0,
           currency: savedDeal.currency || 'INR',
         })
-        .catch(() => {});
+        .catch(() => { });
     }
     return savedDeal;
   }
@@ -209,7 +211,7 @@ export class DealsService {
             value: updatedDeal.amount || 0,
             currency: updatedDeal.currency || 'INR',
           })
-          .catch(() => {});
+          .catch(() => { });
       } else if (dto.stage === DealStage.CLOSED_WON) {
         void this.touchpointCollector
           .recordConversionEvent({
@@ -220,7 +222,7 @@ export class DealsService {
             value: updatedDeal.amount || 0,
             currency: updatedDeal.currency || 'INR',
           })
-          .catch(() => {});
+          .catch(() => { });
       }
     }
     return updatedDeal;

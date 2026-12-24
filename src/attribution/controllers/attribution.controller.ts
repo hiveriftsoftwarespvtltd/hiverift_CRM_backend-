@@ -13,7 +13,7 @@ import { AttributionEngineService } from '../services/attribution-engine.service
 @Controller('attribution')
 @UseGuards(JwtAuthGuard, RolesGuard, AttributionAccessGuard)
 export class AttributionController {
-  constructor(private readonly attributionEngine: AttributionEngineService) {}
+  constructor(private readonly attributionEngine: AttributionEngineService) { }
 
   @Get('leads')
   async listAttributedLeads(

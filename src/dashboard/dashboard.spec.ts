@@ -56,6 +56,7 @@ describe('DashboardService Attendance IST Day Bounds', () => {
     expect(res.team.onTimeToday).toBe(4); // present + wfh
     expect(res.team.lateToday).toBe(2);
 
+
     const matchStage = mockAttendanceModel.aggregate.mock.calls[0][0][0].$match;
     expect(matchStage.date).toBeDefined();
     expect(matchStage.date.$gte).toBeInstanceOf(Date);
@@ -73,7 +74,6 @@ describe('DashboardService Attendance IST Day Bounds', () => {
     ]);
 
     const res = await service.getHRDashboard();
-
     expect(res.presentToday).toBe(3);
     expect(res.onTimeToday).toBe(2);
     expect(res.lateToday).toBe(1);
