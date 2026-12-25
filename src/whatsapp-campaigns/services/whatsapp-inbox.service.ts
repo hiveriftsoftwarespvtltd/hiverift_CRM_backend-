@@ -1259,4 +1259,165 @@ export class WhatsappInboxService {
 
     return { note, notes: updated.notes || [] };
   }
+
+  /**
+   * 13. AUTO-SEND APPROVED FOLLOW-UP TEMPLATE ON NEW CRM LEAD CREATION
+   * Sends Meta-approved template `hiverift_followup_1` with lead name as {{1}}
+   * and logs the outgoing message inside WhatsApp Inbox & CRM Lead history.
+   */
+  async sendAutoWelcomeFollowupTemplate(lead: any): Promise<void> {
+    const AUTO_TEMPLATE_NAME = 'hiverift_followup_1';
+    try {
+      const rawPhone = String(lead?.whatsapp || lead?.phone || '').trim();
+      const cleanPhone = this.normalizePhoneNumber(rawPhone);
+      if (!cleanPhone || cleanPhone.length < 10 || cleanPhone === '0000000000') {
+        return;
+      }
+
+      if (this.optoutService) {
+        const optedOutSet = await this.optoutService.getOptedOutPhoneSet([cleanPhone]);
+        if (optedOutSet.has(cleanPhone)) {
+          this.logger.log(`Auto follow-up skipped for ${cleanPhone}: contact has opted out.`);
+          return;
+        }
+      }
+
+      // Anti-duplicate guard: skip if same lead or same phone already received this template in last 24h
+      if (
+        Array.isArray(lead?.messages) &&
+        lead.messages.some((m: any) => m?.templateName === AUTO_TEMPLATE_NAME)
+      ) {
+        return;
+      }
+
+      const last24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      const recentDup = await this.messageModel.exists({
+        recipientPhone: { $in: [cleanPhone, rawPhone] },
+        templateName: AUTO_TEMPLATE_NAME,
+        status: { $ne: InboxMessageStatus.FAILED },
+        timestamp: { $gte: last24h },
+      });
+      if (recentDup) {
+        this.logger.log(`Auto follow-up [${AUTO_TEMPLATE_NAME}] already sent to ${cleanPhone} within 24h. Skipping duplicate.`);
+        return;
+      }
+
+      const template = await this.templateModel
+        .findOne({ name: AUTO_TEMPLATE_NAME })
+        .sort({ isActive: -1, updatedAt: -1 })
+        .lean();
+
+      if (template && String(template.status || '').toUpperCase() === 'REJECTED') {
+        this.logger.warn(`Auto follow-up skipped: template [${AUTO_TEMPLATE_NAME}] is marked REJECTED.`);
+        return;
+      }
+
+      const language = template?.language || 'en';
+      const rawName = String(lead?.name || '').trim();
+      const isGenericName =
+        !rawName ||
+        /^(facebook lead|meta lead|whatsapp lead|unknown|prospect|lead from\s)/i.test(rawName);
+      const customerNameParam = isGenericName ? 'there' : rawName;
+
+      const fallbackBody =
+        `Hi {{1}},\nJust following up on your enquiry with HiveRift Softwares.\nWe'd love to understand your requirements better and explore how we can help your business.\nWould you be available for a quick discussion?\nRegards,\nTeam HiveRift`;
+      const bodyTemplate = template?.body || (template as any)?.bodyText || fallbackBody;
+      const renderedContent = bodyTemplate.replace(/\{\{1\}\}/g, customerNameParam);
+
+      const sendResult = await this.metaService.sendWhatsAppTemplateMessage(
+        rawPhone || cleanPhone,
+        AUTO_TEMPLATE_NAME,
+        [customerNameParam],
+        language,
+      );
+
+      const now = new Date();
+      const assigneeId = lead?.assignedTo?._id || lead?.assignedTo || lead?.createdBy || undefined;
+      const contactDisplayName = isGenericName ? `Lead (${cleanPhone})` : rawName;
+
+      const conv = await this.conversationModel.findOneAndUpdate(
+        { phoneNumber: cleanPhone },
+        {
+          $setOnInsert: {
+            phoneNumber: cleanPhone,
+            contactName: contactDisplayName,
+            sourceType: ConversationSourceType.CRM_LEAD,
+            crmLeadId: lead?._id,
+            ownerId: lead?.createdBy || assigneeId,
+            assignedEmployeeId: assigneeId,
+            status: ConversationStatus.ACTIVE,
+            unreadCount: 0,
+            isPinned: false,
+            lastMessage: sendResult.success ? renderedContent : 'Auto follow-up pending',
+            lastMessageAt: now,
+            lastMessageDirection: 'outgoing',
+          },
+        },
+        { upsert: true, returnDocument: 'after' },
+      );
+
+      if (conv) {
+        await new this.messageModel({
+          conversationId: conv._id,
+          whatsappMessageId: sendResult.whatsappMessageId,
+          direction: InboxMessageDirection.OUTGOING,
+          messageType: InboxMessageType.TEMPLATE,
+          messageContent: renderedContent,
+          senderPhone: 'HiveRift',
+          recipientPhone: cleanPhone,
+          sentByName: 'Auto Follow-up',
+          templateName: AUTO_TEMPLATE_NAME,
+          templateParameters: [customerNameParam],
+          status: sendResult.success ? InboxMessageStatus.SENT : InboxMessageStatus.FAILED,
+          errorMessage: sendResult.success ? undefined : sendResult.error,
+          timestamp: now,
+          isRead: true,
+        }).save();
+
+        if (sendResult.success) {
+          await this.conversationModel.updateOne(
+            { _id: conv._id },
+            {
+              $set: {
+                lastMessage: renderedContent,
+                lastMessageAt: now,
+                lastMessageDirection: 'outgoing',
+                lastTemplateName: AUTO_TEMPLATE_NAME,
+              },
+            },
+          );
+        }
+      }
+
+      if (lead?._id) {
+        await this.leadModel.findByIdAndUpdate(lead._id, {
+          $push: {
+            messages: {
+              whatsappMessageId: sendResult.whatsappMessageId,
+              direction: 'outgoing',
+              senderType: 'system',
+              message: renderedContent,
+              templateName: AUTO_TEMPLATE_NAME,
+              templateParameters: [customerNameParam],
+              phone: cleanPhone,
+              status: sendResult.success ? 'sent' : 'failed',
+              createdAt: now,
+            },
+          },
+        });
+      }
+
+      if (sendResult.success) {
+        this.logger.log(
+          `Auto WhatsApp template [${AUTO_TEMPLATE_NAME}] sent to ${cleanPhone} (Name: "${customerNameParam}")`,
+        );
+      } else {
+        this.logger.warn(
+          `Auto WhatsApp template [${AUTO_TEMPLATE_NAME}] failed for ${cleanPhone}: ${sendResult.error || 'Unknown error'}`,
+        );
+      }
+    } catch (err: any) {
+      this.logger.warn(`Auto WhatsApp follow-up error: ${err?.message || err}`);
+    }
+  }
 }

@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, ForbiddenException, BadRequestException, ConflictException, Optional } from '@nestjs/common';
+import { Injectable, NotFoundException, ForbiddenException, BadRequestException, ConflictException, Optional, Inject, forwardRef } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import * as crypto from 'crypto';
@@ -37,6 +37,7 @@ import { MarketingSyncService } from '../marketing/services/marketing-sync.servi
 import { AttributionEngineService } from '../attribution/services/attribution-engine.service';
 import { TouchpointCollectorService } from '../attribution/services/touchpoint-collector.service';
 import { QualifyLeadDto, BookAppointmentDto } from '../attribution/dto/qualify-lead.dto';
+import { WhatsappInboxService } from '../whatsapp-campaigns/services/whatsapp-inbox.service';
 
 @Injectable()
 export class LeadsService {
@@ -54,7 +55,17 @@ export class LeadsService {
     @Optional() private readonly marketingSyncService?: MarketingSyncService,
     @Optional() private readonly attributionEngine?: AttributionEngineService,
     @Optional() private readonly touchpointCollector?: TouchpointCollectorService,
+    @Optional() @Inject(forwardRef(() => WhatsappInboxService)) private readonly whatsappInboxService?: WhatsappInboxService,
   ) { }
+
+  private triggerAutoFollowupTemplate(lead: any): void {
+    if (!this.whatsappInboxService || !lead) return;
+    setImmediate(() => {
+      void this.whatsappInboxService!
+        .sendAutoWelcomeFollowupTemplate(lead)
+        .catch(() => {});
+    });
+  }
 
   private async attachLeadAttribution(
     lead: any,
@@ -482,6 +493,7 @@ export class LeadsService {
 
     const savedLead = await newLead.save();
     await this.syncLeadsToWhatsappInbox([savedLead]);
+    this.triggerAutoFollowupTemplate(savedLead);
     this.enqueueSheetsSync(savedLead, 'create');
     this.enqueueMarketingSync(savedLead);
     await this.attachLeadAttribution(savedLead, originType, {
@@ -663,6 +675,7 @@ export class LeadsService {
 
     const savedLead = await newLead.save();
     await this.syncLeadsToWhatsappInbox([savedLead]);
+    this.triggerAutoFollowupTemplate(savedLead);
     this.enqueueSheetsSync(savedLead, 'create');
     this.enqueueMarketingSync(savedLead);
     await this.attachLeadAttribution(savedLead, 'google_ads_lead_form', {
@@ -759,6 +772,7 @@ export class LeadsService {
     const lead = new this.leadModel(payload);
     const saved = await lead.save();
     await this.syncLeadsToWhatsappInbox([saved]);
+    this.triggerAutoFollowupTemplate(saved);
     this.enqueueSheetsSync(saved, 'create', payload, user);
     this.enqueueMarketingSync(saved);
     const manualOrigin = createLeadDto.originType || (saved.source === 'website' ? 'website_form' : 'manual');

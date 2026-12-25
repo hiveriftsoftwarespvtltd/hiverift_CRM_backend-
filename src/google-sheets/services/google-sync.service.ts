@@ -5,6 +5,8 @@ import {
   NotFoundException,
   UnauthorizedException,
   Optional,
+  Inject,
+  forwardRef,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { ConfigService } from '@nestjs/config';
@@ -45,6 +47,7 @@ import { AuditService } from '../../audit/audit.service';
 import { MarketingSyncService } from '../../marketing/services/marketing-sync.service';
 import { AttributionEngineService } from '../../attribution/services/attribution-engine.service';
 import { TouchpointCollectorService } from '../../attribution/services/touchpoint-collector.service';
+import { WhatsappInboxService } from '../../whatsapp-campaigns/services/whatsapp-inbox.service';
 import {
   normalizePhoneNumber,
   normalizeEmail,
@@ -85,6 +88,7 @@ export class GoogleSyncService {
     @Optional() private readonly marketingSyncService?: MarketingSyncService,
     @Optional() private readonly attributionEngine?: AttributionEngineService,
     @Optional() private readonly touchpointCollector?: TouchpointCollectorService,
+    @Optional() @Inject(forwardRef(() => WhatsappInboxService)) private readonly whatsappInboxService?: WhatsappInboxService,
   ) {}
 
   private columnIndexToLetter(index: number): string {
@@ -1063,6 +1067,13 @@ export class GoogleSyncService {
       };
 
       const savedLead = await new this.leadModel(newLeadPayload).save();
+      if (this.whatsappInboxService) {
+        setImmediate(() => {
+          void this.whatsappInboxService!
+            .sendAutoWelcomeFollowupTemplate(savedLead)
+            .catch(() => {});
+        });
+      }
       this.marketingSyncService?.enqueueSync(savedLead);
       if (this.attributionEngine) {
         void this.attributionEngine

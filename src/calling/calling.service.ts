@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException, Optional } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, Optional, Inject, forwardRef } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { CallingBatch, CallingBatchDocument, CallingContact, CallingContactDocument } from './schemas/calling.schema';
@@ -7,6 +7,7 @@ import { User, UserDocument } from '../users/schemas/user.schema';
 import { UploadBatchDto, AssignContactsDto, LogCallDto } from './dto/calling.dto';
 import { AttributionEngineService } from '../attribution/services/attribution-engine.service';
 import { TouchpointCollectorService } from '../attribution/services/touchpoint-collector.service';
+import { WhatsappInboxService } from '../whatsapp-campaigns/services/whatsapp-inbox.service';
 
 @Injectable()
 export class CallingService {
@@ -17,6 +18,7 @@ export class CallingService {
     @InjectModel(User.name) private userModel: Model<UserDocument>,
     @Optional() private readonly attributionEngine?: AttributionEngineService,
     @Optional() private readonly touchpointCollector?: TouchpointCollectorService,
+    @Optional() @Inject(forwardRef(() => WhatsappInboxService)) private readonly whatsappInboxService?: WhatsappInboxService,
   ) { }
 
   private async generateBatchNo(): Promise<string> {
@@ -392,6 +394,14 @@ export class CallingService {
     });
 
     const savedLead = await lead.save();
+
+    if (this.whatsappInboxService) {
+      setImmediate(() => {
+        void this.whatsappInboxService!
+          .sendAutoWelcomeFollowupTemplate(savedLead)
+          .catch(() => {});
+      });
+    }
 
     if (this.attributionEngine) {
       void this.attributionEngine

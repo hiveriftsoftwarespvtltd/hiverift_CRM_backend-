@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Module, forwardRef } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { LeadsController } from './leads.controller';
 import { LeadsService } from './leads.service';
@@ -14,6 +14,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
 import { GoogleSheetsModule } from '../google-sheets/google-sheets.module';
 import { MarketingModule } from '../marketing/marketing.module';
 import { AttributionModule } from '../attribution/attribution.module';
+import { WhatsappCampaignsModule } from '../whatsapp-campaigns/whatsapp-campaigns.module';
 
 @Module({
   imports: [
@@ -30,6 +31,7 @@ import { AttributionModule } from '../attribution/attribution.module';
     GoogleSheetsModule,
     MarketingModule,
     AttributionModule,
+    forwardRef(() => WhatsappCampaignsModule),
   ],
   controllers: [LeadsController],
   providers: [LeadsService, LeadRoundRobinService],

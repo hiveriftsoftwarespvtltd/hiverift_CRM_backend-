@@ -426,6 +426,14 @@ export class MetaWebhookService {
       `A new WhatsApp lead (${finalPhone}) was auto-assigned to you: "${msgText}"`,
     );
 
+    if (this.whatsappInboxService) {
+      setImmediate(() => {
+        void this.whatsappInboxService!
+          .sendAutoWelcomeFollowupTemplate(saved)
+          .catch(() => { });
+      });
+    }
+
     return saved;
   }
 
@@ -605,7 +613,7 @@ export class MetaWebhookService {
       throw saveErr;
     }
 
-    // 6. Auto-sync valid Meta Lead to WhatsApp Inbox & notify Assigned Rep & Admins
+    // 6. Auto-sync valid Meta Lead to WhatsApp Inbox, send welcome template & notify Assigned Rep & Admins
     if (this.whatsappInboxService && finalPhone && finalPhone !== '0000000000') {
       this.whatsappInboxService
         .initConversation(
@@ -617,7 +625,10 @@ export class MetaWebhookService {
             name: savedLead.name,
           },
         )
-        .catch((err) => this.logger.warn(`WhatsApp Inbox sync skipped for ${savedLead.leadId}: ${err?.message}`));
+        .catch((err) => this.logger.warn(`WhatsApp Inbox sync skipped for ${savedLead.leadId}: ${err?.message}`))
+        .finally(() => {
+          void this.whatsappInboxService?.sendAutoWelcomeFollowupTemplate(savedLead).catch(() => { });
+        });
     }
 
     await this.notifyLeadCreation(

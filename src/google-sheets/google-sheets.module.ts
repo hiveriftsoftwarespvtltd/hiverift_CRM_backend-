@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Module, forwardRef } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { ConfigModule } from '@nestjs/config';
 import { GoogleSheetsController } from './google-sheets.controller';
@@ -35,6 +35,7 @@ import { User, UserSchema } from '../users/schemas/user.schema';
 import { AuditModule } from '../audit/audit.module';
 import { MarketingModule } from '../marketing/marketing.module';
 import { AttributionModule } from '../attribution/attribution.module';
+import { WhatsappCampaignsModule } from '../whatsapp-campaigns/whatsapp-campaigns.module';
 
 @Module({
   imports: [
@@ -42,6 +43,7 @@ import { AttributionModule } from '../attribution/attribution.module';
     AuditModule,
     MarketingModule,
     AttributionModule,
+    forwardRef(() => WhatsappCampaignsModule),
     MongooseModule.forFeature([
       { name: GoogleConnection.name, schema: GoogleConnectionSchema },
       { name: GoogleLinkedSpreadsheet.name, schema: GoogleLinkedSpreadsheetSchema },
