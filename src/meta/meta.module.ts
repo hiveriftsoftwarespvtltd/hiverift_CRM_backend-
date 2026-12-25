@@ -18,7 +18,7 @@ import { AttributionModule } from '../attribution/attribution.module';
       { name: User.name, schema: UserSchema },
     ]),
     NotificationsModule,
-    LeadsModule,
+    forwardRef(() => LeadsModule),
     MarketingModule,
     AttributionModule,
     forwardRef(() => WhatsappCampaignsModule),

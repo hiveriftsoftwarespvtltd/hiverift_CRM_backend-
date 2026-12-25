@@ -28,7 +28,7 @@ import { WhatsappCampaignsModule } from '../whatsapp-campaigns/whatsapp-campaign
       { name: WhatsappConversation.name, schema: WhatsappConversationSchema },
     ]),
     NotificationsModule,
-    GoogleSheetsModule,
+    forwardRef(() => GoogleSheetsModule),
     MarketingModule,
     AttributionModule,
     forwardRef(() => WhatsappCampaignsModule),
