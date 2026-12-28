@@ -861,7 +861,7 @@ export class LeadsService {
       filter.assignedTo = new Types.ObjectId(assignedTo);
     }
 
-    // Followup specific filter (overdue / today) using IST (+05:30) day boundaries
+    // Followup specific filter (overdue / today / upcoming) using IST (+05:30) day boundaries
     if (query.followupFilter === 'overdue') {
       const { start: startOfToday } = this.getIstDayBounds();
       filter.nextFollowup = { $lt: startOfToday, $ne: null };
@@ -869,6 +869,10 @@ export class LeadsService {
     } else if (query.followupFilter === 'today') {
       const { start: startOfToday, end: endOfToday } = this.getIstDayBounds();
       filter.nextFollowup = { $gte: startOfToday, $lte: endOfToday };
+      filter.status = { $nin: ['won', 'lost'] };
+    } else if (query.followupFilter === 'upcoming') {
+      const { end: endOfToday } = this.getIstDayBounds();
+      filter.nextFollowup = { $gt: endOfToday };
       filter.status = { $nin: ['won', 'lost'] };
     }
 
@@ -883,6 +887,7 @@ export class LeadsService {
       }
     }
 
+    const sortOrder: any = query.followupFilter === 'upcoming' ? { nextFollowup: 1, createdAt: -1 } : { createdAt: -1 };
     const skip = (Number(page) - 1) * Number(limit);
     const [leads, total] = await Promise.all([
       this.leadModel
@@ -891,7 +896,7 @@ export class LeadsService {
         .populate('createdBy', 'name email role')
         .skip(skip)
         .limit(Number(limit))
-        .sort({ createdAt: -1 }),
+        .sort(sortOrder),
       this.leadModel.countDocuments(filter),
     ]);
 

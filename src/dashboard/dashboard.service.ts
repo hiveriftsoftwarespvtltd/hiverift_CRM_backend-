@@ -390,6 +390,7 @@ export class DashboardService {
       recentProjectsList,
       adminOverdueFollowups,
       adminFollowupsToday,
+      adminUpcomingFollowups,
       adminPendingQuotations,
       adminPaymentDue,
       adminLeadsWithoutContact,
@@ -440,6 +441,7 @@ export class DashboardService {
         .limit(5),
       this.leadModel.countDocuments({ nextFollowup: { $lt: startOfToday, $ne: null }, status: { $nin: ['won', 'lost'] } }),
       this.leadModel.countDocuments({ nextFollowup: { $gte: startOfToday, $lte: endOfToday }, status: { $nin: ['won', 'lost'] } }),
+      this.leadModel.countDocuments({ nextFollowup: { $gt: endOfToday }, status: { $nin: ['won', 'lost'] } }),
       this.quotationModel.countDocuments({ status: { $in: ['pending_approval', 'pending'] } }),
       this.paymentModel.countDocuments({ status: { $in: ['pending', 'partial', 'overdue'] } }),
       this.leadModel.countDocuments({ status: 'new' }),
@@ -531,6 +533,7 @@ export class DashboardService {
       actionMetrics: {
         overdueFollowups: adminOverdueFollowups,
         followupsToday: adminFollowupsToday,
+        upcomingFollowups: adminUpcomingFollowups,
         quotationsPending: adminPendingQuotations,
         paymentDue: adminPaymentDue,
         leadsWithoutContact: adminLeadsWithoutContact,
@@ -565,8 +568,7 @@ export class DashboardService {
     };
 
     const now = new Date();
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-    const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+    const { startOfDay: startOfToday, endOfDay: endOfToday } = this.getISTDayBounds(now);
 
     // Fetch lead IDs created by or assigned to this sales employee for linked document matching
     const myLeadDocs = await this.leadModel.find(matchFilter).select('_id');
@@ -577,6 +579,7 @@ export class DashboardService {
       myLeadsToday,
       myFollowupsCount,
       myOverdueFollowups,
+      myUpcomingFollowups,
       myQuotations,
       myWonLeads,
       myLostLeads,
@@ -594,6 +597,7 @@ export class DashboardService {
       this.leadModel.countDocuments({ ...matchFilter, createdAt: { $gte: startOfToday } }),
       this.leadModel.countDocuments({ ...matchFilter, nextFollowup: { $gte: startOfToday, $lte: endOfToday }, status: { $nin: ['won', 'lost'] } }),
       this.leadModel.countDocuments({ ...matchFilter, nextFollowup: { $lt: startOfToday, $ne: null }, status: { $nin: ['won', 'lost'] } }),
+      this.leadModel.countDocuments({ ...matchFilter, nextFollowup: { $gt: endOfToday }, status: { $nin: ['won', 'lost'] } }),
       this.quotationModel.countDocuments({
         $or: [{ createdBy: userObjId }, { createdBy: userId }, { lead: { $in: myLeadIds } }],
         status: { $in: ['pending_approval', 'pending', 'draft'] },
@@ -636,12 +640,14 @@ export class DashboardService {
       followupsToday: followupsTodayList,
       followupsCount: myFollowupsCount,
       overdueFollowups: myOverdueFollowups,
+      upcomingFollowups: myUpcomingFollowups,
       pendingQuotations: myQuotations,
       paymentDue: myPaymentDue,
       leadsWithoutContact: myLeadsWithoutContact,
       actionMetrics: {
         overdueFollowups: myOverdueFollowups,
         followupsToday: myFollowupsCount,
+        upcomingFollowups: myUpcomingFollowups,
         quotationsPending: myQuotations,
         paymentDue: myPaymentDue,
         leadsWithoutContact: myLeadsWithoutContact,
