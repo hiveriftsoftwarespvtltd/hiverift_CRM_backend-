@@ -7,6 +7,8 @@ import { AccountTransaction, AccountTransactionDocument, TransactionType } from 
 import { CreateInvoiceDto, SendInvoiceEmailDto } from './dto/create-invoice.dto';
 import { MailService } from '../common/services/mail.service';
 import { TouchpointCollectorService } from '../attribution/services/touchpoint-collector.service';
+import { CrmActivityService } from '../telegram-intel/services/crm-activity.service';
+import { formatIst } from '../telegram-intel/utils/ist-time.util';
 
 @Injectable()
 export class InvoicesService {
@@ -16,7 +18,45 @@ export class InvoicesService {
     @InjectModel(AccountTransaction.name) private transactionModel: Model<AccountTransactionDocument>,
     private mailService: MailService,
     @Optional() private readonly touchpointCollector?: TouchpointCollectorService,
+    @Optional() private readonly crmActivity?: CrmActivityService,
   ) {}
+
+  private emitAdminInvoiceAlert(
+    eventType: 'invoice_created' | 'invoice_updated' | 'invoice_payment_received',
+    title: string,
+    invoice: any,
+    userId?: string,
+    extraLines: string[] = [],
+  ): void {
+    if (!this.crmActivity || !invoice) return;
+    const party = (invoice.billTo || '').split('\n')[0]?.trim() || 'Client';
+    const text = [
+      title,
+      '',
+      `Invoice No: ${invoice.invoiceNo}`,
+      `Client / Bill To: ${party}`,
+      `Total Amount: INR ${Number(invoice.total || 0).toLocaleString('en-IN')}`,
+      `Amount Paid: INR ${Number(invoice.amountPaid || 0).toLocaleString('en-IN')} | Balance Due: INR ${Number(invoice.balanceDue || 0).toLocaleString('en-IN')}`,
+      `Status: ${String(invoice.status || 'draft').toUpperCase()}`,
+      ...extraLines,
+      `Time: ${formatIst()}`,
+    ].join('\n');
+
+    const eventId = `${eventType}_${invoice._id}_${Date.now()}`;
+    void this.crmActivity.enqueueBroadcast(eventId, eventType, text).catch(() => {});
+    void this.crmActivity.recordEvent({
+      eventId,
+      userId,
+      eventType,
+      module: 'invoices',
+      entityType: 'invoice',
+      entityId: String(invoice._id),
+      leadName: `${invoice.invoiceNo} (${party})`,
+      newValue: { status: invoice.status, total: invoice.total, amountPaid: invoice.amountPaid },
+      actionLabel: `${title}: ${invoice.invoiceNo}`,
+      skipTelegram: true,
+    });
+  }
 
   private async getTargetAccount(accountId?: string): Promise<CompanyAccountDocument | null> {
     if (accountId && Types.ObjectId.isValid(accountId)) {
@@ -136,6 +176,7 @@ export class InvoicesService {
       }
     }
 
+    this.emitAdminInvoiceAlert('invoice_created', '🧾 NEW INVOICE CREATED (ADMIN ALERT)', saved, userId);
     return saved;
   }
 
@@ -228,7 +269,9 @@ export class InvoicesService {
       depositAccount: dto.depositAccount && Types.ObjectId.isValid(dto.depositAccount) ? new Types.ObjectId(dto.depositAccount) : invoice.depositAccount,
     });
 
-    return invoice.save();
+    const updatedInvoice = await invoice.save();
+    this.emitAdminInvoiceAlert('invoice_updated', '🧾 INVOICE UPDATED (ADMIN ALERT)', updatedInvoice, userId);
+    return updatedInvoice;
   }
 
   async recordPayment(
@@ -299,6 +342,17 @@ export class InvoicesService {
         .catch(() => {});
     }
 
+    this.emitAdminInvoiceAlert(
+      'invoice_payment_received',
+      '💰 INVOICE PAYMENT RECEIVED (ADMIN ALERT)',
+      invoice,
+      userId,
+      [
+        `Payment Received Now: INR ${paymentAmount.toLocaleString('en-IN')}`,
+        `Method: ${paymentDto.paymentMethod || 'bank_transfer'} | Ref: ${paymentDto.referenceNo || invoice.invoiceNo}`,
+      ],
+    );
+
     return {
       invoice,
       transaction: savedTxn,
@@ -339,6 +393,15 @@ export class InvoicesService {
     if (success && invoice.status === 'draft') {
       invoice.status = 'sent';
       await invoice.save();
+    }
+    if (success) {
+      this.emitAdminInvoiceAlert(
+        'invoice_updated',
+        '📧 INVOICE SENT TO CLIENT (ADMIN ALERT)',
+        invoice,
+        undefined,
+        [`Recipient Email: ${emailDto.email}`],
+      );
     }
 
     return {

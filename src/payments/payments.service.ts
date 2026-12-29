@@ -3,13 +3,51 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { Payment, PaymentDocument } from './schemas/payment.schema';
 import { TouchpointCollectorService } from '../attribution/services/touchpoint-collector.service';
+import { CrmActivityService } from '../telegram-intel/services/crm-activity.service';
+import { formatIst } from '../telegram-intel/utils/ist-time.util';
 
 @Injectable()
 export class PaymentsService {
   constructor(
     @InjectModel(Payment.name) private paymentModel: Model<PaymentDocument>,
     @Optional() private readonly touchpointCollector?: TouchpointCollectorService,
+    @Optional() private readonly crmActivity?: CrmActivityService,
   ) {}
+
+  private emitAdminPaymentAlert(title: string, payment: any, userId?: string): void {
+    if (!this.crmActivity || !payment) return;
+    const text = [
+      title,
+      '',
+      `Payment No: ${payment.paymentNo}`,
+      `Invoice Amount: INR ${Number(payment.invoiceAmount || 0).toLocaleString('en-IN')}`,
+      `Received Amount: INR ${Number(payment.receivedAmount || 0).toLocaleString('en-IN')}`,
+      `Pending Amount: INR ${Number(payment.pendingAmount || 0).toLocaleString('en-IN')}`,
+      `Status: ${String(payment.status || 'pending').toUpperCase()}`,
+      `Method: ${payment.paymentMethod || 'bank_transfer'}${payment.reference ? ` | Ref: ${payment.reference}` : ''}`,
+      `Time: ${formatIst()}`,
+    ].join('\n');
+
+    const eventId = `payment_recorded_${payment._id}_${Date.now()}`;
+    void this.crmActivity.enqueueBroadcast(eventId, 'payment_recorded', text).catch(() => {});
+    void this.crmActivity.recordEvent({
+      eventId,
+      userId,
+      eventType: 'payment_recorded',
+      module: 'payments',
+      entityType: 'payment',
+      entityId: String(payment._id),
+      leadName: payment.paymentNo,
+      newValue: {
+        status: payment.status,
+        invoiceAmount: payment.invoiceAmount,
+        receivedAmount: payment.receivedAmount,
+        pendingAmount: payment.pendingAmount,
+      },
+      actionLabel: `${title}: ${payment.paymentNo}`,
+      skipTelegram: true,
+    });
+  }
 
   private async generatePaymentNo(): Promise<string> {
     const year = new Date().getFullYear();
@@ -70,6 +108,7 @@ export class PaymentsService {
         })
         .catch(() => {});
     }
+    this.emitAdminPaymentAlert('💳 NEW PAYMENT ENTRY RECORDED (ADMIN ALERT)', saved, userId);
     return saved;
   }
 
@@ -196,6 +235,11 @@ export class PaymentsService {
         })
         .catch(() => {});
     }
+    this.emitAdminPaymentAlert(
+      updated.status === 'paid' ? '💰 PAYMENT COMPLETED / PAID (ADMIN ALERT)' : '💳 PAYMENT ENTRY UPDATED (ADMIN ALERT)',
+      updated,
+      user?._id ? String(user._id) : undefined,
+    );
     return updated;
   }
 

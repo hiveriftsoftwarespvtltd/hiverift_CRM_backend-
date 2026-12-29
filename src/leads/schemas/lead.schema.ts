@@ -114,6 +114,34 @@ class ChatMessage {
 }
 const ChatMessageSchema = SchemaFactory.createForClass(ChatMessage);
 
+@Schema({ _id: false })
+class SlaTransferEntry {
+  @Prop({ type: Types.ObjectId, auto: true })
+  _id: Types.ObjectId;
+
+  @Prop({ type: Types.ObjectId, ref: 'User', required: true })
+  fromUserId: Types.ObjectId;
+
+  @Prop({ required: true, trim: true })
+  fromUserName: string;
+
+  @Prop({ type: Types.ObjectId, ref: 'User' })
+  toUserId?: Types.ObjectId;
+
+  @Prop({ trim: true })
+  toUserName?: string;
+
+  @Prop()
+  assignedAt?: Date;
+
+  @Prop({ default: Date.now })
+  missedAt: Date;
+
+  @Prop({ trim: true })
+  reason?: string;
+}
+const SlaTransferEntrySchema = SchemaFactory.createForClass(SlaTransferEntry);
+
 @Schema({ timestamps: true })
 export class Lead {
   @Prop({ unique: true })
@@ -328,9 +356,41 @@ export class Lead {
 
   @Prop({ trim: true })
   appointmentNotes?: string;
+
+  // 10-Minute First-Contact SLA & Auto-Reassignment Tracking
+  @Prop({ type: Date })
+  slaAssignedAt?: Date;
+
+  @Prop({ type: Date })
+  slaDeadlineAt?: Date;
+
+  @Prop({
+    type: String,
+    enum: ['none', 'pending', 'processing', 'met', 'reassigned', 'escalated'],
+    default: 'none',
+    index: true,
+  })
+  slaStatus?: string;
+
+  @Prop({ type: [{ type: Types.ObjectId, ref: 'User' }], default: [] })
+  slaVisitedUserIds?: Types.ObjectId[];
+
+  @Prop({ type: [SlaTransferEntrySchema], default: [] })
+  slaTransferHistory?: SlaTransferEntry[];
+
+  @Prop({ type: Date })
+  slaBreakPausedAt?: Date;
+
+  @Prop({ type: Number })
+  slaRemainingMsOnBreak?: number;
+
+  @Prop({ type: Date })
+  lastFollowupDueAlertFor?: Date;
 }
 
 export const LeadSchema = SchemaFactory.createForClass(Lead);
+LeadSchema.index({ slaStatus: 1, slaDeadlineAt: 1 });
+LeadSchema.index({ status: 1, nextFollowup: 1 });
 
 // Auto-generate Unique Sequential Lead ID
 LeadSchema.pre<LeadDocument>('save', async function () {

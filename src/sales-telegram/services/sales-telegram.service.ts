@@ -406,6 +406,108 @@ export class SalesTelegramService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /**
+   * Sends a personal Follow-Up DUE reminder DM on @hiveriftsalesbot with 6 one-tap CRM buttons.
+   */
+  async enqueueFollowupDueAlert(input: {
+    leadObjectId: string;
+    leadId?: string;
+    leadName: string;
+    phone?: string;
+    currentStatus?: string;
+    scheduledIst: string;
+    employeeId?: string | Types.ObjectId;
+    dedupeKey?: string;
+  }): Promise<void> {
+    try {
+      if (!this.isEnabled() || !this.botToken) return;
+      if (!input.employeeId || !Types.ObjectId.isValid(String(input.employeeId))) return;
+
+      const employeeObjId = new Types.ObjectId(String(input.employeeId));
+      const mapping = await this.employeeChatModel.findOne({ userId: employeeObjId, isActive: true }).lean();
+      if (!mapping?.telegramChatId || !/^\d+$/.test(String(mapping.telegramChatId).trim())) return;
+
+      const recipientChatId = String(mapping.telegramChatId).trim();
+      const eventId = input.dedupeKey || `followup_due_${input.leadObjectId}_${Date.now()}`;
+      const dedupeKey = `${eventId}:${recipientChatId}`;
+
+      const messageText = [
+        '⏰ <b>FOLLOW-UP DUE ALERT</b>',
+        '',
+        `<b>Lead:</b> ${escapeHtml(input.leadName)} (${escapeHtml(input.leadId || '-')})`,
+        `<b>Phone:</b> ${escapeHtml(input.phone || '-')}`,
+        `<b>Scheduled Time:</b> ${escapeHtml(input.scheduledIst)}`,
+        `<b>Current Status:</b> ${formatStatusLabel(input.currentStatus)}`,
+        '',
+        '<i>HiveRift CRM | Please call/follow up now</i>',
+      ].join('\n');
+
+      await this.deliveryModel.create({
+        dedupeKey,
+        eventId,
+        eventType: 'followup_due',
+        employeeId: employeeObjId,
+        leadObjectId: String(input.leadObjectId),
+        recipientChatId,
+        messageText,
+        status: SalesDeliveryStatus.PENDING,
+        attempts: 0,
+        maxAttempts: 5,
+        nextRetryAt: new Date(),
+      });
+
+      setImmediate(() => {
+        void this.processQueue();
+      });
+    } catch (err: any) {
+      if (err?.code === 11000) return;
+      this.logger.warn(`Failed to enqueue follow-up due DM: ${err?.message}`);
+    }
+  }
+
+  /**
+   * Sends a personal informational DM (e.g. quotation approval/rejection) to a mapped employee.
+   */
+  async enqueueEmployeeDirectNotice(input: {
+    employeeId?: string | Types.ObjectId;
+    messageHtml: string;
+    eventType: string;
+    dedupeKey?: string;
+  }): Promise<void> {
+    try {
+      if (!this.isEnabled() || !this.botToken) return;
+      if (!input.employeeId || !Types.ObjectId.isValid(String(input.employeeId))) return;
+
+      const employeeObjId = new Types.ObjectId(String(input.employeeId));
+      const mapping = await this.employeeChatModel.findOne({ userId: employeeObjId, isActive: true }).lean();
+      if (!mapping?.telegramChatId || !/^\d+$/.test(String(mapping.telegramChatId).trim())) return;
+
+      const recipientChatId = String(mapping.telegramChatId).trim();
+      const eventId = input.dedupeKey || `notice_${input.eventType}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+      const dedupeKey = `${eventId}:${recipientChatId}`;
+
+      await this.deliveryModel.create({
+        dedupeKey,
+        eventId,
+        eventType: input.eventType,
+        employeeId: employeeObjId,
+        recipientChatId,
+        messageText: input.messageHtml,
+        status: SalesDeliveryStatus.PENDING,
+        attempts: 0,
+        maxAttempts: 5,
+        nextRetryAt: new Date(),
+      });
+
+      setImmediate(() => {
+        void this.processQueue();
+      });
+    } catch (err: any) {
+      if (err?.code === 11000) return;
+      this.logger.warn(`Failed to enqueue employee notice DM: ${err?.message}`);
+    }
+  }
+
   async listDeliveries(limit = 50) {
     const safeLimit = Math.min(100, Math.max(1, Number(limit) || 50));
     return this.deliveryModel.find().sort({ createdAt: -1 }).limit(safeLimit).lean();

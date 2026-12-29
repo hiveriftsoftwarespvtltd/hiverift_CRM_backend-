@@ -17,6 +17,7 @@ import { TouchpointCollectorService } from '../attribution/services/touchpoint-c
 import { SalesTelegramService } from '../sales-telegram/services/sales-telegram.service';
 import { SmartSalesAutomationService } from '../sales-telegram/services/smart-sales-automation.service';
 import { CrmActivityService } from '../telegram-intel/services/crm-activity.service';
+import { LeadSlaService } from '../leads/lead-sla.service';
 
 function sanitizePhone(phoneStr?: string): string {
   if (!phoneStr) return '';
@@ -49,6 +50,7 @@ export class MetaWebhookService {
     @Optional() private readonly salesTelegram?: SalesTelegramService,
     @Optional() private readonly smartSalesAutomation?: SmartSalesAutomationService,
     @Optional() private readonly crmActivity?: CrmActivityService,
+    @Optional() @Inject(forwardRef(() => LeadSlaService)) private readonly leadSlaService?: LeadSlaService,
   ) { }
 
   private async resolveAutoAssignee(): Promise<RoundRobinAssignee | null> {
@@ -87,8 +89,9 @@ export class MetaWebhookService {
           type: 'lead_assigned',
         });
       }
-      // Trigger Sales Alert Telegram Bot (@hiveriftsalesbot), n8n WF-02, and CRM Activity Log
+      // Trigger Sales Alert Telegram Bot (@hiveriftsalesbot), n8n WF-02, 10-Min SLA, and CRM Activity Log
       if (assignee && assignee._id) {
+        void this.leadSlaService?.startSlaForLead(savedLead._id, assignee._id);
         void this.salesTelegram?.enqueueAssignmentAlert({
           eventType: 'new_assignment',
           leadObjectId: String(savedLead._id),

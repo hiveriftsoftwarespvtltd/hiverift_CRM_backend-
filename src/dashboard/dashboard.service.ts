@@ -462,13 +462,70 @@ export class DashboardService {
     const lostCount = leadsByStatus.find((s) => s._id === 'lost')?.count || 0;
 
     // Sales Team Individual Breakdown
-    const salesUsers = await this.userModel
-      .find({ role: { $in: ['sales', 'management'] }, isActive: true })
-      .select('_id name email role phone');
+    const [salesUsers, slaAgg, recentSlaTransfers] = await Promise.all([
+      this.userModel
+        .find({ role: { $in: ['sales', 'management'] }, isActive: true })
+        .select('_id name email role phone'),
+      this.leadModel.aggregate([
+        { $match: { 'slaTransferHistory.0': { $exists: true } } },
+        { $unwind: '$slaTransferHistory' },
+        {
+          $group: {
+            _id: {
+              fromUserId: '$slaTransferHistory.fromUserId',
+              toUserId: '$slaTransferHistory.toUserId',
+              toUserName: '$slaTransferHistory.toUserName',
+            },
+            count: { $sum: 1 },
+          },
+        },
+        { $sort: { count: -1 } },
+      ]),
+      this.leadModel.aggregate([
+        { $match: { 'slaTransferHistory.0': { $exists: true } } },
+        { $unwind: '$slaTransferHistory' },
+        { $sort: { 'slaTransferHistory.missedAt': -1 } },
+        { $limit: 12 },
+        {
+          $project: {
+            _id: 0,
+            leadObjectId: '$_id',
+            leadId: '$leadId',
+            leadName: '$name',
+            fromUserId: '$slaTransferHistory.fromUserId',
+            fromUserName: '$slaTransferHistory.fromUserName',
+            toUserId: '$slaTransferHistory.toUserId',
+            toUserName: '$slaTransferHistory.toUserName',
+            missedAt: '$slaTransferHistory.missedAt',
+            reason: '$slaTransferHistory.reason',
+          },
+        },
+      ]),
+    ]);
+
+    const slaOutMap = new Map<string, Array<{ toUserId: string | null; toUserName: string; count: number }>>();
+    const slaOutTotalMap = new Map<string, number>();
+    const slaInTotalMap = new Map<string, number>();
+
+    for (const row of slaAgg) {
+      const fromId = row._id?.fromUserId ? String(row._id.fromUserId) : '';
+      const toId = row._id?.toUserId ? String(row._id.toUserId) : null;
+      const toName = row._id?.toUserName || 'Next Rep';
+      const cnt = Number(row.count) || 0;
+      if (fromId) {
+        slaOutTotalMap.set(fromId, (slaOutTotalMap.get(fromId) || 0) + cnt);
+        if (!slaOutMap.has(fromId)) slaOutMap.set(fromId, []);
+        slaOutMap.get(fromId)!.push({ toUserId: toId, toUserName: toName, count: cnt });
+      }
+      if (toId) {
+        slaInTotalMap.set(toId, (slaInTotalMap.get(toId) || 0) + cnt);
+      }
+    }
 
     const salesPerformance = await Promise.all(
       salesUsers.map(async (u) => {
         const uId = u._id;
+        const uStr = String(uId);
         const [total, won, lost, quotations, wonValAgg] = await Promise.all([
           this.leadModel.countDocuments({ assignedTo: uId }),
           this.leadModel.countDocuments({ assignedTo: uId, status: 'won' }),
@@ -491,6 +548,9 @@ export class DashboardService {
           quotationsSent: quotations,
           wonValue: wonValAgg[0]?.total || 0,
           conversionRate: total > 0 ? Math.round((won / total) * 100) : 0,
+          slaMissedCount: slaOutTotalMap.get(uStr) || 0,
+          slaReceivedCount: slaInTotalMap.get(uStr) || 0,
+          slaTransferredTo: slaOutMap.get(uStr) || [],
         };
       }),
     );
@@ -530,6 +590,7 @@ export class DashboardService {
         pendingLeaves: pendingLeavesCount,
       },
       salesPerformance,
+      recentSlaTransfers,
       actionMetrics: {
         overdueFollowups: adminOverdueFollowups,
         followupsToday: adminFollowupsToday,

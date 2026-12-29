@@ -26,6 +26,8 @@ const DOMAIN_HOOKED_PREFIXES = [
   '/api/v1/deals',
   '/api/v1/calling',
   '/api/v1/quotations',
+  '/api/v1/invoices',
+  '/api/v1/payments',
   '/api/v1/monitoring',
 ];
 

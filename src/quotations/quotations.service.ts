@@ -10,6 +10,8 @@ import { Client, ClientDocument } from '../clients/schemas/client.schema';
 import { MailService } from '../common/services/mail.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { CrmActivityService } from '../telegram-intel/services/crm-activity.service';
+import { SalesTelegramService } from '../sales-telegram/services/sales-telegram.service';
+import { formatIst } from '../telegram-intel/utils/ist-time.util';
 
 @Injectable()
 export class QuotationsService implements OnModuleInit {
@@ -23,6 +25,7 @@ export class QuotationsService implements OnModuleInit {
     private mailService: MailService,
     private notificationsService: NotificationsService,
     @Optional() private readonly crmActivity?: CrmActivityService,
+    @Optional() private readonly salesTelegram?: SalesTelegramService,
   ) {}
 
   async onModuleInit() {
@@ -86,7 +89,7 @@ export class QuotationsService implements OnModuleInit {
 
   private async notifyAdminsAboutQuotation(quotation: QuotationDocument, salesUserId: string, title: string) {
     try {
-      const salesUser = await this.userModel.findById(salesUserId).select('name email');
+      const salesUser = await this.userModel.findById(salesUserId).select('name email role');
       const salesName = salesUser?.name || 'Sales Representative';
       const admins = await this.userModel.find({ role: { $in: ['admin', 'superadmin', 'management'] } }).select('_id');
 
@@ -100,6 +103,33 @@ export class QuotationsService implements OnModuleInit {
           referenceId: quotation._id.toString(),
         });
       }
+
+      const tgText = [
+        '⏳ QUOTATION APPROVAL PENDING',
+        '',
+        `Quotation No: ${quotation.quotationNo}`,
+        `Submitted By: ${salesName}`,
+        `Amount: INR ${Number(quotation.totalAmount || 0).toLocaleString('en-IN')}`,
+        `Status: ${String(quotation.status || 'pending_approval').toUpperCase()}`,
+        `Action: Review & Approve/Reject in CRM`,
+        `Time: ${formatIst()}`,
+      ].join('\n');
+      const eventId = `quo_pending_${quotation._id}_${Date.now()}`;
+      void this.crmActivity?.enqueueBroadcast(eventId, 'quotation_approval_pending', tgText).catch(() => {});
+      void this.crmActivity?.recordEvent({
+        eventId,
+        userId: salesUserId,
+        userName: salesName,
+        role: salesUser?.role || 'sales',
+        eventType: 'quotation_approval_pending',
+        module: 'quotations',
+        entityType: 'quotation',
+        entityId: String(quotation._id),
+        leadName: quotation.quotationNo,
+        newValue: { quotationNo: quotation.quotationNo, status: quotation.status, totalAmount: quotation.totalAmount },
+        actionLabel: `${title}: ${quotation.quotationNo}`,
+        skipTelegram: true,
+      });
     } catch (err) {
       console.error('Failed to dispatch quotation notification to admins:', err);
     }
@@ -121,6 +151,47 @@ export class QuotationsService implements OnModuleInit {
         type: 'quotation',
         module: 'quotations',
         referenceId: quotation._id.toString(),
+      });
+
+      const evType = approved ? 'quotation_approved' : 'quotation_rejected';
+      const mgmtText = [
+        approved ? '✅ QUOTATION APPROVED' : '❌ QUOTATION APPROVAL REJECTED',
+        '',
+        `Quotation No: ${quotation.quotationNo}`,
+        `Amount: INR ${Number(quotation.totalAmount || 0).toLocaleString('en-IN')}`,
+        ...(reason ? [`Reason: ${reason}`] : []),
+        `Time: ${formatIst()}`,
+      ].join('\n');
+      const eventId = `${evType}_${quotation._id}_${Date.now()}`;
+      void this.crmActivity?.enqueueBroadcast(eventId, evType, mgmtText).catch(() => {});
+      void this.crmActivity?.recordEvent({
+        eventId,
+        eventType: evType,
+        module: 'quotations',
+        entityType: 'quotation',
+        entityId: String(quotation._id),
+        leadName: quotation.quotationNo,
+        newValue: { status: quotation.status, ...(reason ? { reason } : {}) },
+        actionLabel: approved ? `Approved ${quotation.quotationNo}` : `Rejected ${quotation.quotationNo}`,
+        skipTelegram: true,
+      });
+
+      const salesDmHtml = [
+        approved ? '✅ <b>QUOTATION APPROVED</b>' : '❌ <b>QUOTATION REJECTED</b>',
+        '',
+        `<b>Quotation No:</b> ${quotation.quotationNo}`,
+        `<b>Amount:</b> ₹${Number(quotation.totalAmount || 0).toLocaleString('en-IN')}`,
+        approved
+          ? 'SuperAdmin has approved this quotation. You can now send it to the client.'
+          : `<b>Reason:</b> ${reason || 'Requires revision'}`,
+        '',
+        '<i>HiveRift CRM | Quotation Alert</i>',
+      ].join('\n');
+      void this.salesTelegram?.enqueueEmployeeDirectNotice({
+        employeeId: salesUserId,
+        messageHtml: salesDmHtml,
+        eventType: evType,
+        dedupeKey: eventId,
       });
     } catch (err) {
       console.error('Failed to notify sales user about quotation approval:', err);
@@ -545,6 +616,10 @@ export class QuotationsService implements OnModuleInit {
     if (!updated) throw new NotFoundException('Quotation not found');
 
     await this.syncQuotationPayment(updated);
+    if (status === 'pending_approval' && q.status !== 'pending_approval') {
+      const actorId = user?._id?.toString() || (updated.createdBy as any)?.toString();
+      await this.notifyAdminsAboutQuotation(updated, actorId, `Quotation Pending Approval: ${updated.quotationNo}`);
+    }
     void this.crmActivity?.recordEvent({
       userId: user?._id || user?.id,
       userName: user?.name,
@@ -730,6 +805,36 @@ export class QuotationsService implements OnModuleInit {
           type: 'quotation',
           module: 'quotations',
           referenceId: q._id.toString(),
+        });
+      }
+
+      const accText = [
+        '🎉 QUOTATION ACCEPTED BY CLIENT',
+        '',
+        `Quotation No: ${q.quotationNo}`,
+        `Amount: INR ${Number(q.totalAmount || 0).toLocaleString('en-IN')}`,
+        ...(approverName ? [`Signed By: ${approverName}`] : []),
+        `Time: ${formatIst()}`,
+      ].join('\n');
+      const accEvtId = `quo_accepted_${q._id}_${Date.now()}`;
+      void this.crmActivity?.enqueueBroadcast(accEvtId, 'quotation_accepted', accText).catch(() => {});
+      void this.crmActivity?.recordEvent({
+        eventId: accEvtId,
+        eventType: 'quotation_accepted',
+        module: 'quotations',
+        entityType: 'quotation',
+        entityId: String(q._id),
+        leadName: q.quotationNo,
+        newValue: { status: 'accepted', totalAmount: q.totalAmount },
+        actionLabel: `Client accepted ${q.quotationNo}`,
+        skipTelegram: true,
+      });
+      if (creatorId) {
+        void this.salesTelegram?.enqueueEmployeeDirectNotice({
+          employeeId: creatorId,
+          messageHtml: `🎉 <b>PROPOSAL ACCEPTED BY CLIENT!</b>\n\n<b>Quotation:</b> ${q.quotationNo}\n<b>Amount:</b> ₹${Number(q.totalAmount || 0).toLocaleString('en-IN')}`,
+          eventType: 'quotation_accepted',
+          dedupeKey: accEvtId,
         });
       }
     } catch (err) {

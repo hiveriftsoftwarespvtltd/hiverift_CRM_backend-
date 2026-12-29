@@ -41,6 +41,7 @@ import { WhatsappInboxService } from '../whatsapp-campaigns/services/whatsapp-in
 import { CrmActivityService } from '../telegram-intel/services/crm-activity.service';
 import { SalesTelegramService } from '../sales-telegram/services/sales-telegram.service';
 import { SmartSalesAutomationService } from '../sales-telegram/services/smart-sales-automation.service';
+import { LeadSlaService } from './lead-sla.service';
 
 @Injectable()
 export class LeadsService {
@@ -62,6 +63,7 @@ export class LeadsService {
     @Optional() private readonly crmActivity?: CrmActivityService,
     @Optional() private readonly salesTelegram?: SalesTelegramService,
     @Optional() private readonly smartSalesAutomation?: SmartSalesAutomationService,
+    @Optional() private readonly leadSlaService?: LeadSlaService,
   ) { }
 
   private triggerAutoFollowupTemplate(lead: any): void {
@@ -545,6 +547,7 @@ export class LeadsService {
       actionLabel: 'Public website lead created',
     });
     if (assignee && assignee.name) {
+      void this.leadSlaService?.startSlaForLead(savedLead._id, assignee._id);
       void this.salesTelegram?.enqueueAssignmentAlert({
         eventType: 'new_assignment',
         leadObjectId: String(savedLead._id),
@@ -736,6 +739,7 @@ export class LeadsService {
     }
 
     if (assignee && assignee._id) {
+      void this.leadSlaService?.startSlaForLead(savedLead._id, assignee._id);
       void this.salesTelegram?.enqueueAssignmentAlert({
         eventType: 'new_assignment',
         leadObjectId: String(savedLead._id),
@@ -827,6 +831,7 @@ export class LeadsService {
     await this.attachLeadAttribution(saved, manualOrigin);
     await this.recordLeadEvent('generate_lead', saved, 'crm_server');
     if (saved.assignedTo) {
+      void this.leadSlaService?.startSlaForLead(saved._id, saved.assignedTo);
       void this.smartSalesAutomation?.emitAssignmentEventToN8n(saved, String(saved.assignedTo), userId, false);
       void this.userModel.findById(saved.assignedTo).select('name').lean().then((u) => {
         if (u?.name) {
@@ -1090,6 +1095,9 @@ export class LeadsService {
     this.enqueueMarketingSync(lead);
     if (payload.assignedTo && String(payload.assignedTo) !== String(existing.assignedTo || '')) {
       const prevAssignedId = existing.assignedTo ? String(existing.assignedTo) : null;
+      if (!payload.status || payload.status === LeadStatus.ASSIGNED || payload.status === LeadStatus.NEW) {
+        void this.leadSlaService?.startSlaForLead(lead._id, payload.assignedTo);
+      }
       void this.smartSalesAutomation?.emitAssignmentEventToN8n(
         lead,
         String(payload.assignedTo),
@@ -1125,6 +1133,9 @@ export class LeadsService {
     }
     // FULL_DIFF_UPGRADED
     if (payload.status && payload.status !== existing.status) {
+      if (lead.status !== LeadStatus.NEW && lead.status !== LeadStatus.ASSIGNED) {
+        void this.leadSlaService?.markSlaMet(lead._id);
+      }
       if (lead.status === LeadStatus.INTERESTED) {
         void this.smartSalesAutomation?.emitInterestedEventToN8n(lead, userId || (user?._id ? String(user._id) : undefined), existing.status);
       }
@@ -1243,6 +1254,9 @@ export class LeadsService {
     this.enqueueSheetsSync(lead, 'update', { status }, userId ? { _id: userId } : undefined);
     this.enqueueMarketingSync(lead);
     if (oldStatus !== status) {
+      if (status !== LeadStatus.NEW && status !== LeadStatus.ASSIGNED) {
+        void this.leadSlaService?.markSlaMet(lead._id);
+      }
       if (status === LeadStatus.INTERESTED) {
         void this.smartSalesAutomation?.emitInterestedEventToN8n(lead, userId, oldStatus);
       }
@@ -1348,6 +1362,7 @@ export class LeadsService {
     }
 
     if (prevAssigneeId !== String(assignedTo)) {
+      void this.leadSlaService?.startSlaForLead(lead._id, assignedTo);
       void this.smartSalesAutomation?.emitAssignmentEventToN8n(lead, String(assignedTo), userId, Boolean(prevAssigneeId));
       void this.salesTelegram?.enqueueAssignmentAlert({
         eventType: prevAssigneeId ? 'reassignment' : 'new_assignment',
@@ -1390,6 +1405,7 @@ export class LeadsService {
       lead.nextFollowup = new Date(createFollowupDto.date);
     }
     await lead.save();
+    void this.leadSlaService?.markSlaMet(lead._id);
     this.enqueueSheetsSync(lead, 'update', { nextFollowup: lead.nextFollowup }, userId ? { _id: userId } : undefined);
     void this.crmActivity?.recordEvent({
       userId,
@@ -1418,6 +1434,7 @@ export class LeadsService {
     } as any);
 
     await lead.save();
+    void this.leadSlaService?.markSlaMet(lead._id);
     this.enqueueSheetsSync(lead, 'update', { notes: text }, userId ? { _id: userId } : undefined);
     void this.crmActivity?.recordEvent({
       userId,
@@ -1762,6 +1779,7 @@ export class LeadsService {
     }
 
     const updated = await lead.save();
+    void this.leadSlaService?.markSlaMet(updated._id);
     this.enqueueSheetsSync(updated, 'update', { nextFollowup: updated.nextFollowup, status: updated.status, notes: body.note }, user);
     this.enqueueMarketingSync(updated);
 

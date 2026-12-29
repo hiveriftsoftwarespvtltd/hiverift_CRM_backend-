@@ -26,6 +26,51 @@ export class LeadRoundRobinService {
 
   /**
    * Returns the next active sales employee in round-robin rotation,
+   * optionally excluding employees who already missed this lead's SLA.
+   */
+  async getNextAssigneeExcluding(excludeUserIds: Array<string | Types.ObjectId> = []): Promise<RoundRobinAssignee | null> {
+    const excludeSet = new Set(excludeUserIds.filter(Boolean).map((id) => String(id)));
+    const allSales = await this.userModel
+      .find({ role: UserRole.SALES, isActive: { $ne: false } })
+      .select('_id name email')
+      .sort({ createdAt: 1, _id: 1 })
+      .lean()
+      .exec();
+
+    const eligible = allSales.filter((u) => !excludeSet.has(String(u._id)));
+    if (eligible.length === 0) return null;
+
+    try {
+      const state = await this.roundRobinModel
+        .findOneAndUpdate(
+          { key: 'default' },
+          { $inc: { assignmentCount: 1 } },
+          { upsert: true, returnDocument: 'after' },
+        )
+        .lean()
+        .exec();
+      const count = state?.assignmentCount || 1;
+      const selected = eligible[(count - 1) % eligible.length];
+      await this.roundRobinModel
+        .updateOne({ key: 'default' }, { $set: { lastAssignedUserId: selected._id } })
+        .exec();
+      return {
+        _id: selected._id as Types.ObjectId,
+        name: selected.name,
+        email: selected.email,
+      };
+    } catch {
+      const fallback = eligible[0];
+      return {
+        _id: fallback._id as Types.ObjectId,
+        name: fallback.name,
+        email: fallback.email,
+      };
+    }
+  }
+
+  /**
+   * Returns the next active sales employee in round-robin rotation,
    * or null if no active sales employees exist.
    */
   async getNextAssignee(): Promise<RoundRobinAssignee | null> {
