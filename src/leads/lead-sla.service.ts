@@ -694,15 +694,17 @@ export class LeadSlaService implements OnModuleInit, OnModuleDestroy {
     let alerted = 0;
 
     try {
-      const lookbackStart = new Date(referenceNow.getTime() - 5 * 60 * 1000);
+      // Match ReminderAlarmModal / getUpcomingReminders exact window: [now - 30 mins, now + 3 mins]
+      const lookbackStart = new Date(referenceNow.getTime() - 30 * 60 * 1000);
+      const lookaheadEnd = new Date(referenceNow.getTime() + 3 * 60 * 1000);
       const candidates = await this.leadModel
         .find({
           status: { $nin: [LeadStatus.WON, LeadStatus.LOST] },
           isArchived: { $ne: true },
-          nextFollowup: { $gte: lookbackStart, $lte: referenceNow },
+          nextFollowup: { $gte: lookbackStart, $lte: lookaheadEnd },
           $expr: { $ne: ['$lastFollowupDueAlertFor', '$nextFollowup'] },
         })
-        .select('_id leadId name phone status assignedTo nextFollowup')
+        .select('_id leadId name phone status assignedTo createdBy nextFollowup lastReminderHandledAt')
         .sort({ nextFollowup: 1 })
         .limit(25)
         .lean();
@@ -710,6 +712,10 @@ export class LeadSlaService implements OnModuleInit, OnModuleDestroy {
       for (const item of candidates as any[]) {
         const dueDate = item.nextFollowup ? new Date(item.nextFollowup) : null;
         if (!dueDate || Number.isNaN(dueDate.getTime())) continue;
+        // Skip if employee already logged a reminder outcome for this scheduled follow-up
+        if (item.lastReminderHandledAt && new Date(item.lastReminderHandledAt).getTime() >= dueDate.getTime()) {
+          continue;
+        }
 
         // Atomic claim so repeated ticks never fire duplicate due alerts for the same nextFollowup timestamp
         const claimed = await this.leadModel
@@ -729,14 +735,15 @@ export class LeadSlaService implements OnModuleInit, OnModuleDestroy {
         const dueMs = dueDate.getTime();
         const dueIst = formatIst(dueDate);
         const eventId = `followup_due_${claimed._id}_${dueMs}`;
+        const targetEmployeeId = claimed.assignedTo || (claimed as any).createdBy;
 
-        const assignee = claimed.assignedTo
-          ? await this.userModel.findById(claimed.assignedTo).select('name email role').lean()
+        const assignee = targetEmployeeId
+          ? await this.userModel.findById(targetEmployeeId).select('name email role').lean()
           : null;
         const assigneeName = assignee?.name || 'Unassigned';
 
-        // 1. Personal Sales Bot DM (@hiveriftsalesbot) to assigned employee
-        if (claimed.assignedTo) {
+        // 1. Personal Sales Bot DM (@hiveriftsalesbot) to the exact employee receiving the follow-up popup
+        if (targetEmployeeId) {
           void this.salesTelegram?.enqueueFollowupDueAlert({
             leadObjectId: String(claimed._id),
             leadId: claimed.leadId,
@@ -744,7 +751,7 @@ export class LeadSlaService implements OnModuleInit, OnModuleDestroy {
             phone: claimed.phone,
             currentStatus: claimed.status,
             scheduledIst: dueIst,
-            employeeId: claimed.assignedTo,
+            employeeId: targetEmployeeId,
             dedupeKey: eventId,
           });
         }

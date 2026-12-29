@@ -1723,6 +1723,56 @@ export class LeadsService {
       return handledTime < followupTime;
     });
 
+    // Fire personal Telegram alert to the exact employee receiving the popup (once per scheduled timestamp)
+    if (dueReminders.length > 0 && this.salesTelegram) {
+      for (const l of dueReminders as any[]) {
+        try {
+          const dueDate = new Date(l.nextFollowup);
+          const dueMs = dueDate.getTime();
+          if (Number.isNaN(dueMs)) continue;
+          const alreadyAlerted =
+            l.lastFollowupDueAlertFor && new Date(l.lastFollowupDueAlertFor).getTime() === dueMs;
+          if (alreadyAlerted) continue;
+
+          const claimed = await this.leadModel
+            .findOneAndUpdate(
+              {
+                _id: l._id,
+                nextFollowup: dueDate,
+                $expr: { $ne: ['$lastFollowupDueAlertFor', '$nextFollowup'] },
+              },
+              { $set: { lastFollowupDueAlertFor: dueDate } },
+              { returnDocument: 'after' },
+            )
+            .select('_id leadId name phone status source nextFollowup')
+            .lean();
+          if (!claimed) continue;
+
+          const dueIst = new Intl.DateTimeFormat('en-IN', {
+            timeZone: 'Asia/Kolkata',
+            day: '2-digit',
+            month: 'short',
+            year: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: true,
+          }).format(dueDate);
+          const eventId = `followup_due_${claimed._id}_${dueMs}`;
+
+          void this.salesTelegram.enqueueFollowupDueAlert({
+            leadObjectId: String(claimed._id),
+            leadId: claimed.leadId,
+            leadName: claimed.name,
+            phone: claimed.phone,
+            currentStatus: claimed.status,
+            scheduledIst: `${dueIst} IST`,
+            employeeId: userObjId,
+            dedupeKey: eventId,
+          });
+        } catch {}
+      }
+    }
+
     return dueReminders;
   }
 
