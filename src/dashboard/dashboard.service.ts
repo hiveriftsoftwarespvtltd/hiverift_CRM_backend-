@@ -485,13 +485,14 @@ export class DashboardService {
         { $match: { 'slaTransferHistory.0': { $exists: true } } },
         { $unwind: '$slaTransferHistory' },
         { $sort: { 'slaTransferHistory.missedAt': -1 } },
-        { $limit: 12 },
+        { $limit: 50 },
         {
           $project: {
             _id: 0,
             leadObjectId: '$_id',
             leadId: '$leadId',
             leadName: '$name',
+            leadPhone: '$phone',
             fromUserId: '$slaTransferHistory.fromUserId',
             fromUserName: '$slaTransferHistory.fromUserName',
             toUserId: '$slaTransferHistory.toUserId',
@@ -504,6 +505,8 @@ export class DashboardService {
     ]);
 
     const slaOutMap = new Map<string, Array<{ toUserId: string | null; toUserName: string; count: number }>>();
+    const slaOutLeadsMap = new Map<string, Array<any>>();
+    const slaInLeadsMap = new Map<string, Array<any>>();
     const slaOutTotalMap = new Map<string, number>();
     const slaInTotalMap = new Map<string, number>();
 
@@ -519,6 +522,23 @@ export class DashboardService {
       }
       if (toId) {
         slaInTotalMap.set(toId, (slaInTotalMap.get(toId) || 0) + cnt);
+      }
+    }
+
+    for (const tr of recentSlaTransfers) {
+      const fromId = tr.fromUserId ? String(tr.fromUserId) : '';
+      const toId = tr.toUserId ? String(tr.toUserId) : '';
+      if (fromId) {
+        if (!slaOutLeadsMap.has(fromId)) slaOutLeadsMap.set(fromId, []);
+        if (slaOutLeadsMap.get(fromId)!.length < 10) {
+          slaOutLeadsMap.get(fromId)!.push(tr);
+        }
+      }
+      if (toId) {
+        if (!slaInLeadsMap.has(toId)) slaInLeadsMap.set(toId, []);
+        if (slaInLeadsMap.get(toId)!.length < 10) {
+          slaInLeadsMap.get(toId)!.push(tr);
+        }
       }
     }
 
@@ -551,6 +571,8 @@ export class DashboardService {
           slaMissedCount: slaOutTotalMap.get(uStr) || 0,
           slaReceivedCount: slaInTotalMap.get(uStr) || 0,
           slaTransferredTo: slaOutMap.get(uStr) || [],
+          slaTransferredLeads: slaOutLeadsMap.get(uStr) || [],
+          slaReceivedLeads: slaInLeadsMap.get(uStr) || [],
         };
       }),
     );
