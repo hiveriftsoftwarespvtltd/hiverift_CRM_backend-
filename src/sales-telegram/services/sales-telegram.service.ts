@@ -163,12 +163,17 @@ export class SalesTelegramService implements OnModuleInit, OnModuleDestroy {
    * Only Lead Name and Assigned Employee Name are permitted on assignment alerts.
    * Dynamic values are HTML-escaped to prevent formatting errors.
    */
-  formatAssignmentHtml(eventType: 'new_assignment' | 'reassignment', leadName: string, employeeName: string): string {
+  formatAssignmentHtml(
+    eventType: 'new_assignment' | 'reassignment',
+    leadName: string,
+    employeeName: string,
+    extraLine?: string,
+  ): string {
     const safeLead = escapeHtml(String(leadName || 'Unnamed Lead').trim());
     const safeEmployee = escapeHtml(String(employeeName || 'Sales Representative').trim());
     const heading = eventType === 'reassignment' ? '🔄 LEAD REASSIGNED' : '🆕 NEW LEAD ASSIGNED';
 
-    return [
+    const lines = [
       '🔔 <b>HIVERIFT SALES ALERT</b>',
       '',
       heading,
@@ -176,9 +181,12 @@ export class SalesTelegramService implements OnModuleInit, OnModuleDestroy {
       `<b>Lead Name:</b> ${safeLead}`,
       `<b>Assigned To:</b> ${safeEmployee}`,
       '<b>Status:</b> 🟢 Assigned',
-      '',
-      '<i>HiveRift CRM | Live Notification</i>',
-    ].join('\n');
+    ];
+    if (extraLine) {
+      lines.push(extraLine);
+    }
+    lines.push('', '<i>HiveRift CRM | Live Notification</i>');
+    return lines.join('\n');
   }
 
   formatStatusUpdateHtml(leadName: string, oldStatus: string, newStatus: string, updatedBy: string): string {
@@ -275,42 +283,95 @@ export class SalesTelegramService implements OnModuleInit, OnModuleDestroy {
       if (!input.employeeId || !Types.ObjectId.isValid(String(input.employeeId))) return;
 
       const employeeObjId = new Types.ObjectId(String(input.employeeId));
-      const mapping = await this.employeeChatModel.findOne({ userId: employeeObjId, isActive: true }).lean();
+      const [assignedUser, allSalesUsers, allActiveMappings] = await Promise.all([
+        this.userModel.findById(employeeObjId).select('name email role').lean(),
+        this.userModel.find({ role: 'sales', isActive: { $ne: false } }).select('_id name email').lean(),
+        this.employeeChatModel.find({ isActive: true }).lean(),
+      ]);
+
+      const mappingByUserId = new Map(allActiveMappings.map((m) => [String(m.userId), m]));
+      const mapping = mappingByUserId.get(String(employeeObjId));
+      const assignedEmpName = input.employeeName || mapping?.employeeName || assignedUser?.name || 'Sales Representative';
+      const assignedChatId =
+        mapping?.telegramChatId && /^\d+$/.test(String(mapping.telegramChatId).trim())
+          ? String(mapping.telegramChatId).trim()
+          : null;
 
       const adminCcChats = (this.configService.get<string>('SALES_TELEGRAM_ADMIN_CC_CHAT_IDS') || '')
         .split(',')
         .map((s) => s.trim())
         .filter((s) => /^\d+$/.test(s));
 
-      const recipientSet = new Set<string>(adminCcChats);
-      if (mapping?.telegramChatId && /^\d+$/.test(String(mapping.telegramChatId).trim())) {
-        recipientSet.add(String(mapping.telegramChatId).trim());
+      // Build ordered recipient list (no duplicates per chatId):
+      // 1) Assigned sales rep (with 6 status buttons)
+      // 2) Admin CC (with clear rep Telegram delivery status + 6 status buttons)
+      // 3) All other linked active sales reps (read-only notice, no buttons)
+      const recipients: Array<{ chatId: string; messageText: string; leadObjectId?: string }> = [];
+      const seenChatIds = new Set<string>();
+
+      if (assignedChatId) {
+        seenChatIds.add(assignedChatId);
+        recipients.push({
+          chatId: assignedChatId,
+          messageText: this.formatAssignmentHtml(input.eventType, input.leadName, assignedEmpName),
+          leadObjectId: input.leadObjectId ? String(input.leadObjectId) : undefined,
+        });
       }
 
-      if (recipientSet.size === 0) {
-        this.logger.debug(`No registered Telegram DM Chat ID for employee ${input.employeeName}; skipping.`);
+      const repTgHandle = mapping?.telegramUsername ? `@${escapeHtml(mapping.telegramUsername)}` : '';
+      const repDeliveryLine = assignedChatId
+        ? `<b>Employee Telegram:</b> ✅ Sent to ${escapeHtml(assignedEmpName)}${repTgHandle ? ` (${repTgHandle})` : ''} [${escapeHtml(assignedChatId)}]`
+        : `<b>Employee Telegram:</b> ⚠️ Not linked yet (${escapeHtml(assignedEmpName)} ko /link ${escapeHtml(assignedUser?.email || 'email')} bhejna hoga)`;
+
+      for (const adminChatId of adminCcChats) {
+        if (seenChatIds.has(adminChatId)) continue;
+        seenChatIds.add(adminChatId);
+        recipients.push({
+          chatId: adminChatId,
+          messageText: this.formatAssignmentHtml(input.eventType, input.leadName, assignedEmpName, repDeliveryLine),
+          leadObjectId: input.leadObjectId ? String(input.leadObjectId) : undefined,
+        });
+      }
+
+      for (const sUser of allSalesUsers) {
+        const sMap = mappingByUserId.get(String(sUser._id));
+        const sChatId =
+          sMap?.telegramChatId && /^\d+$/.test(String(sMap.telegramChatId).trim())
+            ? String(sMap.telegramChatId).trim()
+            : null;
+        if (!sChatId || seenChatIds.has(sChatId)) continue;
+        seenChatIds.add(sChatId);
+        recipients.push({
+          chatId: sChatId,
+          messageText: this.formatAssignmentHtml(
+            input.eventType,
+            input.leadName,
+            assignedEmpName,
+            '<i>(Team Update — Assigned to another rep)</i>',
+          ),
+          leadObjectId: undefined,
+        });
+      }
+
+      if (recipients.length === 0) {
+        this.logger.debug(`No registered Telegram DM Chat IDs for assignment alert (${assignedEmpName}); skipping.`);
         return;
       }
 
       const eventId = `sales_dm_${input.eventType}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-      const messageText = this.formatAssignmentHtml(
-        input.eventType,
-        input.leadName,
-        input.employeeName || mapping?.employeeName || 'Sales Representative',
-      );
 
       let queued = 0;
-      for (const recipientChatId of recipientSet) {
-        const dedupeKey = input.dedupeKey ? `${input.dedupeKey}:${recipientChatId}` : `${eventId}:${recipientChatId}`;
+      for (const rec of recipients) {
+        const dedupeKey = input.dedupeKey ? `${input.dedupeKey}:${rec.chatId}` : `${eventId}:${rec.chatId}`;
         try {
           await this.deliveryModel.create({
             dedupeKey,
             eventId,
             eventType: input.eventType,
             employeeId: employeeObjId,
-            leadObjectId: input.leadObjectId ? String(input.leadObjectId) : undefined,
-            recipientChatId,
-            messageText,
+            leadObjectId: rec.leadObjectId,
+            recipientChatId: rec.chatId,
+            messageText: rec.messageText,
             status: SalesDeliveryStatus.PENDING,
             attempts: 0,
             maxAttempts: 5,
