@@ -17,6 +17,9 @@ import { formatIst } from '../telegram-intel/utils/ist-time.util';
 
 export const LEAD_SLA_MINUTES = 10;
 export const LEAD_SLA_MS = LEAD_SLA_MINUTES * 60 * 1000;
+const SHIFT_START_MINUTES = 9 * 60 + 30;  // 09:30 AM IST (570)
+const SHIFT_END_MINUTES = 18 * 60 + 30;   // 06:30 PM IST (1110)
+const LEAVE_REDISTRIBUTE_START_MINUTES = 10 * 60; // 10:00 AM IST grace window for check-in
 
 @Injectable()
 export class LeadSlaService implements OnModuleInit, OnModuleDestroy {
@@ -24,6 +27,7 @@ export class LeadSlaService implements OnModuleInit, OnModuleDestroy {
   private workerTimer: NodeJS.Timeout | null = null;
   private isProcessing = false;
   private isProcessingFollowups = false;
+  private isRedistributingLeave = false;
 
   constructor(
     @InjectModel(Lead.name) private readonly leadModel: Model<LeadDocument>,
@@ -42,10 +46,11 @@ export class LeadSlaService implements OnModuleInit, OnModuleDestroy {
 
   onModuleInit() {
     this.workerTimer = setInterval(() => {
+      void this.redistributeUnavailableEmployeeLeads();
       void this.processOverdueSlaLeads();
       void this.processDueFollowupReminders();
     }, 30 * 1000);
-    this.logger.log(`10-Minute Lead Response SLA + Exact-Time Follow-Up Due Worker started (checks every 30s)`);
+    this.logger.log(`10-Minute Lead Response SLA + Leave Redistribution + Exact-Time Follow-Up Due Worker started (checks every 30s)`);
   }
 
   onModuleDestroy() {
@@ -57,6 +62,24 @@ export class LeadSlaService implements OnModuleInit, OnModuleDestroy {
 
   private getIstDateStr(date: Date = new Date()): string {
     return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(date);
+  }
+
+  private getIstMinutes(date: Date = new Date()): number {
+    try {
+      const istStr = date.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' });
+      const d = new Date(istStr);
+      return d.getHours() * 60 + d.getMinutes();
+    } catch {
+      return (date.getUTCHours() * 60 + date.getUTCMinutes() + 330) % 1440;
+    }
+  }
+
+  /**
+   * Returns true only during active office shift hours: 09:30 AM <= IST time < 06:30 PM.
+   */
+  isWithinShiftHours(date: Date = new Date()): boolean {
+    const mins = this.getIstMinutes(date);
+    return mins >= SHIFT_START_MINUTES && mins < SHIFT_END_MINUTES;
   }
 
   private getIstDayWindow(date: Date = new Date()): { dateStr: string; dayStart: Date; dayEnd: Date } {
@@ -262,12 +285,13 @@ export class LeadSlaService implements OnModuleInit, OnModuleDestroy {
   /**
    * Starts or resets the 10-minute SLA timer when a lead is assigned to an active sales employee
    * and has not yet progressed past initial 'new'/'assigned' status.
-   * Skipped on Sundays, CRM Company Holidays, and Employee Approved Holidays/Leaves.
+   * Skipped outside shift hours (09:30 AM - 06:30 PM IST), on Sundays, CRM Company Holidays, and Employee Approved Holidays/Leaves.
    */
-  async startSlaForLead(leadId: string | Types.ObjectId, assigneeUserId?: string | Types.ObjectId): Promise<void> {
+  async startSlaForLead(leadId: string | Types.ObjectId, assigneeUserId?: string | Types.ObjectId, referenceNow: Date = new Date()): Promise<void> {
     try {
       if (!leadId || !assigneeUserId || !Types.ObjectId.isValid(String(assigneeUserId))) return;
-      const now = new Date();
+      const now = referenceNow;
+      if (!this.isWithinShiftHours(now)) return;
       const companyOff = await this.isCompanyOffDay(now);
       if (companyOff.off) return;
 
@@ -366,6 +390,9 @@ export class LeadSlaService implements OnModuleInit, OnModuleDestroy {
     let escalated = 0;
 
     try {
+      if (!this.isWithinShiftHours(referenceNow)) {
+        return { processed: 0, reassigned: 0, escalated: 0, skippedReason: 'Off-shift hours (outside 09:30 AM - 06:30 PM IST)' };
+      }
       const companyOff = await this.isCompanyOffDay(referenceNow);
       if (companyOff.off) {
         return { processed: 0, reassigned: 0, escalated: 0, skippedReason: companyOff.reason };
@@ -479,7 +506,7 @@ export class LeadSlaService implements OnModuleInit, OnModuleDestroy {
       ]),
     );
 
-    const nextAssignee = await this.roundRobinService.getNextAssigneeExcluding(excludeIds);
+    const nextAssignee = await this.roundRobinService.getNextAssigneeExcluding(excludeIds, now);
 
     if (nextAssignee) {
       const nextDeadline = new Date(now.getTime() + LEAD_SLA_MS);
@@ -678,6 +705,195 @@ export class LeadSlaService implements OnModuleInit, OnModuleDestroy {
 
     this.logger.warn(`10-Min SLA Escalated: ${lead.leadId} (all active sales reps visited)`);
     return 'escalated';
+  }
+
+  /**
+   * Next-Day Leave / Not-Checked-In Redistribution:
+   * During active shift (Mon-Sat, >= 10:00 AM IST & < 06:30 PM IST, non-holiday):
+   * If a sales employee is on Approved Leave / Individual Holiday OR has NOT checked in yet today,
+   * and at least 1 other sales employee IS actively checked in (not checked out & not on leave),
+   * divides that unavailable employee's recent (last 3 days) fresh uncontacted ('new'/'assigned')
+   * leads evenly across the active checked-in sales team.
+   */
+  async redistributeUnavailableEmployeeLeads(referenceNow: Date = new Date()): Promise<{ redistributed: number; skippedReason?: string }> {
+    if (this.isRedistributingLeave) return { redistributed: 0 };
+    this.isRedistributingLeave = true;
+
+    let redistributed = 0;
+
+    try {
+      const istMins = this.getIstMinutes(referenceNow);
+      if (istMins < LEAVE_REDISTRIBUTE_START_MINUTES || istMins >= SHIFT_END_MINUTES) {
+        return { redistributed: 0, skippedReason: 'Outside redistribution window (10:00 AM - 06:30 PM IST)' };
+      }
+
+      const companyOff = await this.isCompanyOffDay(referenceNow);
+      if (companyOff.off) {
+        return { redistributed: 0, skippedReason: companyOff.reason };
+      }
+
+      const salesReps = await this.userModel
+        .find({ role: UserRole.SALES, isActive: { $ne: false } })
+        .select('_id name email')
+        .sort({ createdAt: 1, _id: 1 })
+        .lean();
+      if (salesReps.length < 2) {
+        return { redistributed: 0, skippedReason: 'Less than 2 active sales reps' };
+      }
+
+      const { dayStart, dayEnd } = this.getIstDayWindow(referenceNow);
+      const todayAtts = await this.attendanceModel
+        .find({
+          employee: { $in: salesReps.map((u) => u._id) },
+          date: { $gte: dayStart, $lte: dayEnd },
+        })
+        .select('employee checkIn checkOut')
+        .lean();
+      const attByEmp = new Map<string, any>();
+      for (const a of todayAtts) {
+        attByEmp.set(String(a.employee), a);
+      }
+
+      const unavailableReps: Array<{ _id: Types.ObjectId; name: string; reason: string }> = [];
+      const activeDutyReps: Array<{ _id: Types.ObjectId; name: string }> = [];
+
+      for (const rep of salesReps) {
+        const repIdStr = String(rep._id);
+        const onLeave = await this.isEmployeeOnOffOrLeave(rep._id, referenceNow);
+        const att = attByEmp.get(repIdStr);
+        const isCheckedInActive = Boolean(att?.checkIn && !att?.checkOut);
+        const isCheckedOut = Boolean(att?.checkOut);
+
+        if (onLeave) {
+          unavailableReps.push({ _id: rep._id as Types.ObjectId, name: rep.name, reason: 'Approved Leave / Holiday' });
+        } else if (!att?.checkIn && !isCheckedOut) {
+          unavailableReps.push({ _id: rep._id as Types.ObjectId, name: rep.name, reason: 'Not Checked In Today' });
+        } else if (isCheckedInActive) {
+          activeDutyReps.push({ _id: rep._id as Types.ObjectId, name: rep.name });
+        }
+      }
+
+      if (!unavailableReps.length || !activeDutyReps.length) {
+        return { redistributed: 0, skippedReason: 'No unavailable reps with active checked-in replacements' };
+      }
+
+      const lookbackStart = new Date(referenceNow.getTime() - 3 * 24 * 60 * 60 * 1000);
+      let rrIdx = 0;
+
+      for (const unavail of unavailableReps) {
+        // Only redistribute fresh uncontacted overnight/recent leads (assigned before today's shift or while rep is unavailable)
+        const pendingLeads = await this.leadModel
+          .find({
+            assignedTo: unavail._id,
+            status: { $in: [LeadStatus.NEW, LeadStatus.ASSIGNED] },
+            isArchived: { $ne: true },
+            createdAt: { $gte: lookbackStart },
+            'followups.0': { $exists: false },
+          })
+          .sort({ createdAt: 1 })
+          .limit(50)
+          .lean();
+
+        const movedSummary: Array<{ leadId: string; leadName: string; toName: string }> = [];
+
+        for (const lead of pendingLeads as any[]) {
+          // Skip if an employee already added a manual note (createdBy exists)
+          const hasEmployeeNote = Array.isArray(lead.notes) && lead.notes.some((n: any) => Boolean(n?.createdBy));
+          if (hasEmployeeNote) continue;
+
+          const targetRep = activeDutyReps[rrIdx % activeDutyReps.length];
+          rrIdx++;
+
+          const nextDeadline = new Date(referenceNow.getTime() + LEAD_SLA_MS);
+          const noteText = `[Auto-Redistribute] ${unavail.name} (${unavail.reason}) — lead reassigned to active rep ${targetRep.name}.`;
+
+          const updatedLead = await this.leadModel.findOneAndUpdate(
+            { _id: lead._id, assignedTo: unavail._id, status: { $in: [LeadStatus.NEW, LeadStatus.ASSIGNED] } },
+            {
+              $set: {
+                assignedTo: targetRep._id,
+                status: LeadStatus.ASSIGNED,
+                statusUpdatedAt: referenceNow,
+                slaAssignedAt: referenceNow,
+                slaDeadlineAt: nextDeadline,
+                slaStatus: 'pending',
+              },
+              $unset: { slaBreakPausedAt: '', slaRemainingMsOnBreak: '' },
+              $addToSet: { slaVisitedUserIds: { $each: [unavail._id, targetRep._id] } },
+              $push: {
+                slaTransferHistory: {
+                  _id: new Types.ObjectId(),
+                  fromUserId: unavail._id,
+                  fromUserName: unavail.name,
+                  toUserId: targetRep._id,
+                  toUserName: targetRep.name,
+                  assignedAt: lead.createdAt || referenceNow,
+                  missedAt: referenceNow,
+                  reason: unavail.reason,
+                },
+                notes: {
+                  _id: new Types.ObjectId(),
+                  text: noteText,
+                  createdAt: referenceNow,
+                },
+              },
+            },
+            { returnDocument: 'after' },
+          );
+
+          if (!updatedLead) continue;
+          redistributed++;
+          movedSummary.push({ leadId: lead.leadId, leadName: lead.name, toName: targetRep.name });
+
+          const eventId = `leave_redistrib_${lead._id}_${referenceNow.getTime()}`;
+          void this.salesTelegram?.enqueueAssignmentAlert({
+            eventType: 'reassignment',
+            leadObjectId: String(lead._id),
+            leadName: lead.name,
+            employeeId: targetRep._id,
+            employeeName: targetRep.name,
+            dedupeKey: eventId,
+          });
+          if (this.googleSyncService) {
+            void this.googleSyncService.enqueueCrmLeadChange(updatedLead, 'update', { assignedTo: targetRep._id, notes: noteText }).catch(() => {});
+          }
+          this.marketingSyncService?.enqueueSync(updatedLead);
+          try {
+            await this.notificationsService.create({
+              userId: String(targetRep._id),
+              title: `Lead Assigned (${unavail.reason}): ${lead.name}`,
+              message: `${unavail.name} (${unavail.reason}) ki uncontacted lead ${lead.leadId} (${lead.phone || '-'}) aapko assign ki gayi hai.`,
+              type: 'lead_assigned',
+              module: 'leads',
+              referenceId: String(lead._id),
+            });
+          } catch {}
+        }
+
+        if (movedSummary.length > 0) {
+          const lines = movedSummary.map((m) => `• ${m.leadName} (${m.leadId}) → ${m.toName}`);
+          const mgmtText = [
+            `📋 OVERNIGHT / LEAVE LEAD REDISTRIBUTION`,
+            '',
+            `Unavailable Rep: ${unavail.name} (${unavail.reason})`,
+            `Total Redistributed: ${movedSummary.length} lead(s)`,
+            '',
+            ...lines.slice(0, 15),
+            movedSummary.length > 15 ? `...and ${movedSummary.length - 15} more` : '',
+            '',
+            `Time: ${formatIst(referenceNow)}`,
+          ].filter(Boolean).join('\n');
+          const sumEventId = `leave_redistrib_sum_${unavail._id}_${this.getIstDateStr(referenceNow)}_${Date.now()}`;
+          await this.crmActivity?.enqueueBroadcast(sumEventId, 'lead_sla_reassigned', mgmtText);
+        }
+      }
+    } catch (err: any) {
+      this.logger.warn(`Leave redistribution sweep error: ${err?.message}`);
+    } finally {
+      this.isRedistributingLeave = false;
+    }
+
+    return { redistributed };
   }
 
   /**
