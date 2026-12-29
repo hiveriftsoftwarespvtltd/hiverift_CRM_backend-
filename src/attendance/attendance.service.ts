@@ -66,12 +66,12 @@ function getEndOfISTDay(dateInput?: Date | string | number): Date {
 }
 
 /**
- * Calculates 07:00 PM IST (19:00 Asia/Kolkata) on the date.
- * 19 hours after start of IST day.
+ * Calculates 06:30 PM IST (18:30 Asia/Kolkata) on the date.
+ * 18.5 hours after start of IST day.
  */
-function get7PMIST(dateInput: Date | string | number): Date {
+function getShiftEndIST(dateInput: Date | string | number): Date {
   const start = getStartOfISTDay(dateInput);
-  return new Date(start.getTime() + 19 * 60 * 60 * 1000);
+  return new Date(start.getTime() + (18 * 60 + 30) * 60 * 1000);
 }
 
 /**
@@ -146,8 +146,8 @@ export class AttendanceService implements OnModuleInit {
   }
 
   /**
-   * Auto Check-Out at 07:00 PM (19:00 IST):
-   * Automatically completes shift at 07:00 PM for any employee who checked in but hasn't checked out by 07:00 PM.
+   * Auto Check-Out at 06:30 PM (18:30 IST):
+   * Automatically completes shift at 06:30 PM for any employee who checked in but hasn't checked out by 06:30 PM.
    */
   async autoCheckoutExpiredShifts(): Promise<void> {
     try {
@@ -163,10 +163,10 @@ export class AttendanceService implements OnModuleInit {
         if (!attendance.checkIn) continue;
 
         const checkInDate = new Date(attendance.checkIn);
-        const cutoff7PM = get7PMIST(checkInDate);
+        const cutoffShiftEnd = getShiftEndIST(checkInDate);
 
-        if (now.getTime() >= cutoff7PM.getTime()) {
-          const autoCheckOutTime = cutoff7PM.getTime() > checkInDate.getTime() ? cutoff7PM : checkInDate;
+        if (now.getTime() >= cutoffShiftEnd.getTime()) {
+          const autoCheckOutTime = cutoffShiftEnd.getTime() > checkInDate.getTime() ? cutoffShiftEnd : checkInDate;
 
           // Auto-end active break if employee was on break
           if (attendance.activeBreak && attendance.activeBreak.startTime) {
@@ -184,7 +184,7 @@ export class AttendanceService implements OnModuleInit {
             attendance.activeBreak = undefined;
           }
 
-          // Calculate working hours up to 07:00 PM
+          // Calculate working hours up to 06:30 PM
           const grossHours = (autoCheckOutTime.getTime() - checkInDate.getTime()) / (1000 * 60 * 60);
           const totalBreakHours = (attendance.totalBreakMinutes || 0) / 60;
           const netHours = Math.max(0, grossHours - totalBreakHours);
@@ -197,7 +197,7 @@ export class AttendanceService implements OnModuleInit {
           }
 
           if (!attendance.notes?.includes('Auto checked out')) {
-            attendance.notes = `${attendance.notes || 'Shift: 10:00 AM - 07:00 PM'} (Auto checked out at 07:00 PM)`;
+            attendance.notes = `${attendance.notes || 'Shift: 09:30 AM - 06:30 PM'} (Auto checked out at 06:30 PM)`;
           }
 
           await attendance.save();
@@ -209,8 +209,8 @@ export class AttendanceService implements OnModuleInit {
   }
 
   /**
-   * Auto Mark Absent at 07:00 PM (19:00 IST):
-   * Automatically marks 'absent' for any active employee who has not checked in by 07:00 PM IST.
+   * Auto Mark Absent at 06:30 PM (18:30 IST):
+   * Automatically marks 'absent' for any active employee who has not checked in by 06:30 PM IST.
    * Skips Sundays.
    */
   async autoMarkAbsentExpiredShifts(): Promise<void> {
@@ -218,7 +218,7 @@ export class AttendanceService implements OnModuleInit {
       const now = new Date();
       const startOfToday = getStartOfISTDay(now);
       const endOfToday = getEndOfISTDay(now);
-      const cutoff7PM = get7PMIST(now);
+      const cutoffShiftEnd = getShiftEndIST(now);
 
       // Skips Sundays (in IST)
       const istDayString = now.toLocaleDateString('en-US', { timeZone: 'Asia/Kolkata', weekday: 'short' });
@@ -236,8 +236,8 @@ export class AttendanceService implements OnModuleInit {
         return; // Skip Company Holiday
       }
 
-      // Only run auto-absent scanner if current time has reached or passed 07:00 PM IST
-      if (now.getTime() < cutoff7PM.getTime()) {
+      // Only run auto-absent scanner if current time has reached or passed 06:30 PM IST
+      if (now.getTime() < cutoffShiftEnd.getTime()) {
         await this.attendanceModel.deleteMany({
           date: { $gte: startOfToday, $lte: endOfToday },
           status: 'absent',
@@ -292,7 +292,7 @@ export class AttendanceService implements OnModuleInit {
               date: startOfToday,
               status: 'absent',
               workingHours: 0,
-              notes: 'Auto-marked Absent (No check-in by 07:00 PM IST)',
+              notes: 'Auto-marked Absent (No check-in by 06:30 PM IST)',
             }).save();
           }
         }
@@ -304,8 +304,8 @@ export class AttendanceService implements OnModuleInit {
 
   /**
    * Check In:
-   * - Office Timing: 10:00 AM to 07:00 PM (IST)
-   * - On-Time cutoff: 10:00 AM IST (600 mins)
+   * - Office Timing: 09:30 AM to 06:30 PM (IST)
+   * - On-Time cutoff: 09:30 AM IST (570 mins)
    * - Half-Day cutoff: 01:00 PM IST (780 mins)
    * - Rule: 1 Check-In per day. Once checked out, next check-in is only allowed next day.
    */
@@ -327,13 +327,13 @@ export class AttendanceService implements OnModuleInit {
 
     const checkInTime = new Date();
     const istMinutes = getISTMinutes(checkInTime);
-    const tenAMMinutes = 10 * 60; // 10:00 AM (600 mins)
+    const shiftStartMinutes = 9 * 60 + 30; // 09:30 AM (570 mins)
     const onePMMinutes = 13 * 60; // 01:00 PM (780 mins)
 
     let status = 'present';
     if (istMinutes > onePMMinutes) {
       status = 'half_day';
-    } else if (istMinutes > tenAMMinutes) {
+    } else if (istMinutes > shiftStartMinutes) {
       status = 'late';
     }
 
@@ -342,13 +342,13 @@ export class AttendanceService implements OnModuleInit {
       date: startOfToday,
       checkIn: checkInTime,
       status,
-      notes: notes || `Shift: 10:00 AM - 07:00 PM`,
+      notes: notes || `Shift: 09:30 AM - 06:30 PM`,
     }).save();
   }
 
   /**
    * Check Out:
-   * - Office Timing: 10:00 AM to 07:00 PM
+   * - Office Timing: 09:30 AM to 06:30 PM
    * - Calculates total working hours
    * - If working hours < 4.5 hrs, mark as half_day
    * - Once checked out, shift is marked complete for today.
@@ -369,7 +369,7 @@ export class AttendanceService implements OnModuleInit {
 
     const checkOut = new Date();
     const checkInDate = new Date(attendance.checkIn);
-    const cutoff7PM = get7PMIST(checkInDate);
+    const cutoffShiftEnd = getShiftEndIST(checkInDate);
 
     // Auto-end active break if on break during checkout
     if (attendance.activeBreak && attendance.activeBreak.startTime) {
@@ -385,9 +385,9 @@ export class AttendanceService implements OnModuleInit {
       attendance.activeBreak = undefined;
     }
 
-    if (checkOut.getTime() > cutoff7PM.getTime()) {
-      // Worked past 7:00 PM - calculate overtime
-      const extraMins = Math.round((checkOut.getTime() - cutoff7PM.getTime()) / (1000 * 60));
+    if (checkOut.getTime() > cutoffShiftEnd.getTime()) {
+      // Worked past 06:30 PM - calculate overtime
+      const extraMins = Math.round((checkOut.getTime() - cutoffShiftEnd.getTime()) / (1000 * 60));
       const extraH = Math.floor(extraMins / 60);
       const extraM = extraMins % 60;
       let extraStr = '';
@@ -399,9 +399,9 @@ export class AttendanceService implements OnModuleInit {
       attendance.overtime = `${extraStr} (${formattedCheckOutTime})`;
       attendance.overtimeMinutes = extraMins;
 
-      // Cap regular checkOut at 7:00 PM
-      attendance.checkOut = cutoff7PM;
-      const grossHours = (cutoff7PM.getTime() - checkInDate.getTime()) / (1000 * 60 * 60);
+      // Cap regular checkOut at 06:30 PM
+      attendance.checkOut = cutoffShiftEnd;
+      const grossHours = (cutoffShiftEnd.getTime() - checkInDate.getTime()) / (1000 * 60 * 60);
       const totalBreakHours = (attendance.totalBreakMinutes || 0) / 60;
       attendance.workingHours = Math.round(Math.max(0, grossHours - totalBreakHours) * 100) / 100;
     } else {
@@ -692,7 +692,7 @@ export class AttendanceService implements OnModuleInit {
 
         if (!updateDto.status || updateDto.status === 'auto') {
           const istMinutes = getISTMinutes(newCheckIn);
-          if (istMinutes <= 600) {
+          if (istMinutes <= 570) {
             attendance.status = 'present';
           } else if (istMinutes >= 780) {
             attendance.status = 'half_day';
@@ -783,7 +783,7 @@ export class AttendanceService implements OnModuleInit {
         const istMinutes = getISTMinutes(new Date(attendance.checkIn));
         if (attendance.workingHours < 4.5 || istMinutes >= 780) {
           attendance.status = 'half_day';
-        } else if (istMinutes <= 600) {
+        } else if (istMinutes <= 570) {
           attendance.status = 'present';
         } else {
           attendance.status = 'late';
@@ -847,13 +847,13 @@ export class AttendanceService implements OnModuleInit {
       this.attendanceModel.countDocuments(filter),
     ]);
 
-    // Enhance with Late calculation (10:00 AM IST cutoff) and live hours
+    // Enhance with Late calculation (09:30 AM IST cutoff) and live hours
     const attendances = rawAttendances.map(a => {
       const obj: any = a.toObject();
       if (obj.checkIn) {
         const checkInDate = new Date(obj.checkIn);
         const istMinutes = getISTMinutes(checkInDate);
-        const shiftStartMinutes = 10 * 60; // 10:00 AM IST (600 mins)
+        const shiftStartMinutes = 9 * 60 + 30; // 09:30 AM IST (570 mins)
 
         // If HR/Admin manually adjusted this record, NEVER auto-override their status
         const isManuallyAdjusted = !!(
@@ -902,12 +902,12 @@ export class AttendanceService implements OnModuleInit {
     if (date && !employee) {
       const targetStart = getStartOfISTDay(date);
       const targetEnd = getEndOfISTDay(date);
-      const target7PM = get7PMIST(date);
+      const targetShiftEnd = getShiftEndIST(date);
       const now = new Date();
 
       const isPastDay = targetEnd.getTime() < now.getTime();
-      const isTodayAndPast7PM = (now.getTime() >= targetStart.getTime() && now.getTime() <= targetEnd.getTime() && now.getTime() >= target7PM.getTime());
-      const isPastOrCutoff = isPastDay || isTodayAndPast7PM;
+      const isTodayAndPastShiftEnd = (now.getTime() >= targetStart.getTime() && now.getTime() <= targetEnd.getTime() && now.getTime() >= targetShiftEnd.getTime());
+      const isPastOrCutoff = isPastDay || isTodayAndPastShiftEnd;
 
       const userFilter: any = {
         isActive: { $ne: false },
@@ -976,7 +976,7 @@ export class AttendanceService implements OnModuleInit {
     const now = new Date();
     const startOfToday = getStartOfISTDay(now);
     const endOfToday = getEndOfISTDay(now);
-    const cutoff7PM = get7PMIST(now);
+    const cutoffShiftEnd = getShiftEndIST(now);
 
     const attendances = await this.attendanceModel.find({
       date: { $gte: startOfToday, $lte: endOfToday },
@@ -997,10 +997,10 @@ export class AttendanceService implements OnModuleInit {
     const checkedInTotal = present + late + halfDay + wfh;
     const unrecorded = Math.max(0, activeUserCount - (checkedInTotal + leave + recordedAbsent));
 
-    const isPast7PM = now.getTime() >= cutoff7PM.getTime();
+    const isPastShiftEnd = now.getTime() >= cutoffShiftEnd.getTime();
 
-    const pending = isPast7PM ? 0 : unrecorded;
-    const totalAbsent = isPast7PM ? (recordedAbsent + unrecorded) : recordedAbsent;
+    const pending = isPastShiftEnd ? 0 : unrecorded;
+    const totalAbsent = isPastShiftEnd ? (recordedAbsent + unrecorded) : recordedAbsent;
 
     return {
       total: activeUserCount || attendances.length,

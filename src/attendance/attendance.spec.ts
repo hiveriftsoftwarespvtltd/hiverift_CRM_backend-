@@ -36,8 +36,8 @@ describe('Attendance Admin Lunch / Break Fix', () => {
     });
 
     const updated = await service.editAttendance(recId, {
-      checkInTime: '09:35 AM',
-      checkOutTime: '07:00 PM',
+      checkInTime: '09:25 AM',
+      checkOutTime: '06:30 PM',
       totalBreakMinutes: 30,
       clearActiveBreak: true,
       status: 'auto',
@@ -47,10 +47,31 @@ describe('Attendance Admin Lunch / Break Fix', () => {
     expect(updated.activeBreak).toBeUndefined();
     expect(updated.breaks).toHaveLength(1);
     expect(updated.breaks[0].durationMinutes).toBe(30);
-    // 09:35 AM to 07:00 PM = 9h 25m (9.4167h) - 0.5h = 8.92 hrs
-    expect(updated.workingHours).toBe(8.92);
+    // 09:25 AM to 06:30 PM = 9h 05m (9.0833h) - 0.5h = 8.58 hrs
+    expect(updated.workingHours).toBe(8.58);
     expect(updated.status).toBe('present');
     expect(attendanceRecord.save).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks check-in after 09:30 AM IST (e.g. 09:35 AM) as late under the 09:30 AM - 06:30 PM shift', async () => {
+    const recId = new Types.ObjectId().toString();
+    const istDate = new Date('2026-12-02T18:30:00.000Z'); // 2026-12-03 IST
+    const { service } = buildServiceWithRecord({
+      _id: recId,
+      employee: new Types.ObjectId(),
+      date: istDate,
+      totalBreakMinutes: 30,
+      breaks: [],
+    });
+
+    const updated = await service.editAttendance(recId, {
+      checkInTime: '09:35 AM',
+      checkOutTime: '06:30 PM',
+      totalBreakMinutes: 30,
+      status: 'auto',
+    });
+
+    expect(updated.status).toBe('late');
   });
 
   it('rejects checkOut earlier than checkIn (AM/PM mismatch safety)', async () => {
