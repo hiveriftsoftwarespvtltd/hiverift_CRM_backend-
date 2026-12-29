@@ -14,7 +14,7 @@ export class Notification {
   @Prop({ required: true })
   message: string;
 
-  @Prop({ type: String, enum: ['lead', 'quotation', 'project', 'task', 'payment', 'renewal', 'leave', 'break', 'attendance', 'general'], default: 'general' })
+  @Prop({ type: String, enum: ['lead', 'lead_assigned', 'quotation', 'project', 'task', 'payment', 'renewal', 'leave', 'break', 'attendance', 'general'], default: 'general' })
   type: string;
 
   @Prop()

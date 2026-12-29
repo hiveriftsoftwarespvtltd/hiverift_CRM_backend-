@@ -82,6 +82,28 @@ export class MarketingService {
     if (query.status) {
       match.current_status = query.status;
     }
+    if (query.search && query.search.trim()) {
+      const escaped = query.search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const rx = new RegExp(escaped, 'i');
+      match.$and = [
+        ...(match.$and || []),
+        {
+          $or: [
+            { lead_name: rx },
+            { crm_lead_id: rx },
+            { marketing_reference: rx },
+            { platform_lead_id: rx },
+            { campaign_name: rx },
+            { campaign_id: rx },
+            { adset_name: rx },
+            { ad_name: rx },
+            { current_status: rx },
+            { source: rx },
+            { platform: rx },
+          ],
+        },
+      ];
+    }
 
     return match;
   }

@@ -52,6 +52,12 @@ export class MarketingFilterQueryDto {
   status?: string;
 
   @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  search?: string;
+
+  @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)

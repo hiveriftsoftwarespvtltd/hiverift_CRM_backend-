@@ -65,33 +65,11 @@ export class MetaWebhookService {
     adminMessage: string,
     assigneeMessage: string,
   ): Promise<void> {
+    // 1. Always start 10-Min SLA, Sales Telegram DM, n8n WF-02, and CRM Activity Log FIRST
+    //    (isolated so an in-app notification failure can never block SLA or Telegram alerts)
     try {
-      if (assignee) {
-        await this.notificationsService.create({
-          userId: assignee._id.toString(),
-          title,
-          message: assigneeMessage,
-          type: 'lead_assigned',
-        });
-      }
-
-      const admins = await this.userModel
-        .find({ role: { $in: ['admin', 'management', 'superadmin', 'super_admin'] } }, { _id: 1 })
-        .lean();
-      const assigneeIdStr = assignee ? assignee._id.toString() : '';
-
-      for (const admin of admins) {
-        if (admin._id.toString() === assigneeIdStr) continue;
-        await this.notificationsService.create({
-          userId: admin._id.toString(),
-          title,
-          message: adminMessage,
-          type: 'lead_assigned',
-        });
-      }
-      // Trigger Sales Alert Telegram Bot (@hiveriftsalesbot), n8n WF-02, 10-Min SLA, and CRM Activity Log
       if (assignee && assignee._id) {
-        void this.leadSlaService?.startSlaForLead(savedLead._id, assignee._id);
+        await this.leadSlaService?.startSlaForLead(savedLead._id, assignee._id);
         void this.salesTelegram?.enqueueAssignmentAlert({
           eventType: 'new_assignment',
           leadObjectId: String(savedLead._id),
@@ -117,8 +95,41 @@ export class MetaWebhookService {
         newValue: { status: savedLead.status, assignedTo: assignee?.name || 'Unassigned' },
         actionLabel: `Meta/WhatsApp lead created (${savedLead.source || 'META'})`,
       });
+    } catch (slaErr: any) {
+      this.logger.warn(`Failed to trigger SLA/Telegram on lead ${savedLead.leadId}: ${slaErr?.message}`);
+    }
+
+    // 2. Send in-app CRM bell notifications to assigned sales rep & admins
+    try {
+      if (assignee) {
+        await this.notificationsService.create({
+          userId: assignee._id.toString(),
+          title,
+          message: assigneeMessage,
+          type: 'lead_assigned',
+          module: 'leads',
+          referenceId: String(savedLead._id),
+        });
+      }
+
+      const admins = await this.userModel
+        .find({ role: { $in: ['admin', 'management', 'superadmin', 'super_admin'] } }, { _id: 1 })
+        .lean();
+      const assigneeIdStr = assignee ? assignee._id.toString() : '';
+
+      for (const admin of admins) {
+        if (admin._id.toString() === assigneeIdStr) continue;
+        await this.notificationsService.create({
+          userId: admin._id.toString(),
+          title,
+          message: adminMessage,
+          type: 'lead_assigned',
+          module: 'leads',
+          referenceId: String(savedLead._id),
+        });
+      }
     } catch (err: any) {
-      this.logger.error(`Failed to send lead notification: ${err.message}`);
+      this.logger.warn(`Failed to send in-app notifications for lead ${savedLead.leadId}: ${err?.message}`);
     }
   }
 
