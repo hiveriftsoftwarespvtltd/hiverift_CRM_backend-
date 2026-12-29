@@ -56,3 +56,7 @@ export class GoogleSyncLog {
 
 export const GoogleSyncLogSchema = SchemaFactory.createForClass(GoogleSyncLog);
 GoogleSyncLogSchema.index({ createdAt: -1 });
+GoogleSyncLogSchema.index(
+  { createdAt: 1 },
+  { expireAfterSeconds: 3 * 24 * 60 * 60, name: 'createdAt_ttl_3d' },
+);

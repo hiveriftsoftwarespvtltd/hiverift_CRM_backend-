@@ -43,6 +43,8 @@ import { WhatsappCampaignsModule } from './whatsapp-campaigns/whatsapp-campaigns
 import { GoogleSheetsModule } from './google-sheets/google-sheets.module';
 import { MarketingModule } from './marketing/marketing.module';
 import { AttributionModule } from './attribution/attribution.module';
+import { TelegramIntelModule } from './telegram-intel/telegram-intel.module';
+import { SalesTelegramModule } from './sales-telegram/sales-telegram.module';
 
 @Module({
   imports: [
@@ -110,6 +112,8 @@ import { AttributionModule } from './attribution/attribution.module';
     GoogleSheetsModule,
     MarketingModule,
     AttributionModule,
+    TelegramIntelModule,
+    SalesTelegramModule,
   ],
 })
 export class AppModule {}

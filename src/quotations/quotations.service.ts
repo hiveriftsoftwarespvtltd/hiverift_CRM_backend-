@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException, ForbiddenException, OnModuleInit } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ForbiddenException, OnModuleInit, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { Quotation, QuotationDocument } from './schemas/quotation.schema';
@@ -9,6 +9,7 @@ import { Project, ProjectDocument, ProjectStatus, ProjectDepartment } from '../p
 import { Client, ClientDocument } from '../clients/schemas/client.schema';
 import { MailService } from '../common/services/mail.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { CrmActivityService } from '../telegram-intel/services/crm-activity.service';
 
 @Injectable()
 export class QuotationsService implements OnModuleInit {
@@ -21,6 +22,7 @@ export class QuotationsService implements OnModuleInit {
     @InjectModel(Client.name) private clientModel: Model<ClientDocument>,
     private mailService: MailService,
     private notificationsService: NotificationsService,
+    @Optional() private readonly crmActivity?: CrmActivityService,
   ) {}
 
   async onModuleInit() {
@@ -298,6 +300,17 @@ export class QuotationsService implements OnModuleInit {
       await this.notifyAdminsAboutQuotation(saved, userId, `New Quotation ${saved.quotationNo} Submitted for Approval`);
     }
 
+    void this.crmActivity?.recordEvent({
+      userId,
+      role: userRole,
+      eventType: 'quotation_created',
+      module: 'quotations',
+      entityType: 'quotation',
+      entityId: String(saved._id),
+      leadName: saved.quotationNo,
+      newValue: { quotationNo: saved.quotationNo, status: saved.status, totalAmount: saved.totalAmount },
+      actionLabel: `Generated quotation ${saved.quotationNo}`,
+    });
     return saved;
   }
 
@@ -500,6 +513,19 @@ export class QuotationsService implements OnModuleInit {
     // Auto-update price in Payments collection
     await this.syncQuotationPayment(updated);
 
+    void this.crmActivity?.recordEvent({
+      userId: user?._id || user?.id,
+      userName: user?.name,
+      role: user?.role,
+      eventType: 'quotation_updated',
+      module: 'quotations',
+      entityType: 'quotation',
+      entityId: String(updated._id),
+      leadName: updated.quotationNo,
+      newValue: { quotationNo: updated.quotationNo, status: updated.status, totalAmount: updated.totalAmount },
+      actionLabel: `Updated quotation ${updated.quotationNo}`,
+    });
+
     return updated;
   }
 
@@ -519,6 +545,19 @@ export class QuotationsService implements OnModuleInit {
     if (!updated) throw new NotFoundException('Quotation not found');
 
     await this.syncQuotationPayment(updated);
+    void this.crmActivity?.recordEvent({
+      userId: user?._id || user?.id,
+      userName: user?.name,
+      role: user?.role,
+      eventType: 'quotation_updated',
+      module: 'quotations',
+      entityType: 'quotation',
+      entityId: String(updated._id),
+      leadName: updated.quotationNo,
+      previousValue: { status: q.status },
+      newValue: { status: updated.status, totalAmount: updated.totalAmount },
+      actionLabel: `Quotation ${updated.quotationNo} status: ${q.status} -> ${updated.status}`,
+    });
     return updated;
   }
 
@@ -592,6 +631,18 @@ export class QuotationsService implements OnModuleInit {
     if (sent) {
       await this.quotationModel.findByIdAndUpdate(id, { status: 'sent', sentAt: new Date() });
       await this.syncQuotationPayment(quotation);
+      void this.crmActivity?.recordEvent({
+        userId: user?._id || user?.id,
+        userName: user?.name,
+        role: user?.role,
+        eventType: 'email_sent',
+        module: 'quotations',
+        entityType: 'quotation',
+        entityId: String(quotation._id),
+        leadName: recipientName,
+        newValue: { quotationNo: quotation.quotationNo, recipient },
+        actionLabel: `Sent quotation ${quotation.quotationNo} email to ${recipient}`,
+      });
       return { success: true, message: `Quotation ${quotation.quotationNo} successfully sent to ${recipient}` };
     } else {
       throw new BadRequestException(`Failed to dispatch email to ${recipient}. Please check SMTP/Email configuration.`);

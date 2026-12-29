@@ -14,6 +14,9 @@ import { WhatsappCampaignsService } from '../whatsapp-campaigns/services/whatsap
 import { MarketingSyncService } from '../marketing/services/marketing-sync.service';
 import { AttributionEngineService } from '../attribution/services/attribution-engine.service';
 import { TouchpointCollectorService } from '../attribution/services/touchpoint-collector.service';
+import { SalesTelegramService } from '../sales-telegram/services/sales-telegram.service';
+import { SmartSalesAutomationService } from '../sales-telegram/services/smart-sales-automation.service';
+import { CrmActivityService } from '../telegram-intel/services/crm-activity.service';
 
 function sanitizePhone(phoneStr?: string): string {
   if (!phoneStr) return '';
@@ -43,6 +46,9 @@ export class MetaWebhookService {
     @Optional() private readonly marketingSyncService?: MarketingSyncService,
     @Optional() private readonly attributionEngine?: AttributionEngineService,
     @Optional() private readonly touchpointCollector?: TouchpointCollectorService,
+    @Optional() private readonly salesTelegram?: SalesTelegramService,
+    @Optional() private readonly smartSalesAutomation?: SmartSalesAutomationService,
+    @Optional() private readonly crmActivity?: CrmActivityService,
   ) { }
 
   private async resolveAutoAssignee(): Promise<RoundRobinAssignee | null> {
@@ -81,6 +87,33 @@ export class MetaWebhookService {
           type: 'lead_assigned',
         });
       }
+      // Trigger Sales Alert Telegram Bot (@hiveriftsalesbot), n8n WF-02, and CRM Activity Log
+      if (assignee && assignee._id) {
+        void this.salesTelegram?.enqueueAssignmentAlert({
+          eventType: 'new_assignment',
+          leadObjectId: String(savedLead._id),
+          leadName: savedLead.name,
+          employeeId: assignee._id,
+          employeeName: assignee.name || 'Sales Representative',
+        });
+        void this.smartSalesAutomation?.emitAssignmentEventToN8n(
+          savedLead,
+          String(assignee._id),
+          undefined,
+          false,
+        );
+      }
+      void this.crmActivity?.recordEvent({
+        eventType: 'lead_created',
+        module: 'leads',
+        entityType: 'lead',
+        entityId: String(savedLead._id),
+        leadId: savedLead.leadId,
+        leadName: savedLead.name,
+        leadSource: savedLead.source || 'META',
+        newValue: { status: savedLead.status, assignedTo: assignee?.name || 'Unassigned' },
+        actionLabel: `Meta/WhatsApp lead created (${savedLead.source || 'META'})`,
+      });
     } catch (err: any) {
       this.logger.error(`Failed to send lead notification: ${err.message}`);
     }

@@ -8,6 +8,7 @@ import { User, UserDocument, UserRole } from '../users/schemas/user.schema';
 import { CreateDealDto } from './dto/create-deal.dto';
 import { UpdateDealDto } from './dto/update-deal.dto';
 import { TouchpointCollectorService } from '../attribution/services/touchpoint-collector.service';
+import { CrmActivityService } from '../telegram-intel/services/crm-activity.service';
 
 @Injectable()
 export class DealsService {
@@ -17,6 +18,7 @@ export class DealsService {
     @InjectModel(Client.name) private clientModel: Model<ClientDocument>,
     @InjectModel(User.name) private userModel: Model<UserDocument>,
     @Optional() private readonly touchpointCollector?: TouchpointCollectorService,
+    @Optional() private readonly crmActivity?: CrmActivityService,
   ) { }
 
   // Standard Stage Probability Defaults
@@ -224,6 +226,20 @@ export class DealsService {
           })
           .catch(() => { });
       }
+    }
+    if (dto.stage === DealStage.CLOSED_WON || dto.stage === DealStage.CLOSED_LOST) {
+      void this.crmActivity?.recordEvent({
+        userId: user?._id || user?.id,
+        userName: user?.name,
+        role: user?.role,
+        eventType: dto.stage === DealStage.CLOSED_WON ? 'deal_won' : 'deal_lost',
+        module: 'deals',
+        entityType: 'deal',
+        entityId: String(updatedDeal._id),
+        leadName: updatedDeal.title,
+        newValue: { stage: dto.stage, amount: updatedDeal.amount },
+        actionLabel: dto.stage === DealStage.CLOSED_WON ? 'Deal Closed Won' : 'Deal Closed Lost',
+      });
     }
     return updatedDeal;
   }

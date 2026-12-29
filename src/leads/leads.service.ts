@@ -38,6 +38,9 @@ import { AttributionEngineService } from '../attribution/services/attribution-en
 import { TouchpointCollectorService } from '../attribution/services/touchpoint-collector.service';
 import { QualifyLeadDto, BookAppointmentDto } from '../attribution/dto/qualify-lead.dto';
 import { WhatsappInboxService } from '../whatsapp-campaigns/services/whatsapp-inbox.service';
+import { CrmActivityService } from '../telegram-intel/services/crm-activity.service';
+import { SalesTelegramService } from '../sales-telegram/services/sales-telegram.service';
+import { SmartSalesAutomationService } from '../sales-telegram/services/smart-sales-automation.service';
 
 @Injectable()
 export class LeadsService {
@@ -56,6 +59,9 @@ export class LeadsService {
     @Optional() private readonly attributionEngine?: AttributionEngineService,
     @Optional() private readonly touchpointCollector?: TouchpointCollectorService,
     @Optional() @Inject(forwardRef(() => WhatsappInboxService)) private readonly whatsappInboxService?: WhatsappInboxService,
+    @Optional() private readonly crmActivity?: CrmActivityService,
+    @Optional() private readonly salesTelegram?: SalesTelegramService,
+    @Optional() private readonly smartSalesAutomation?: SmartSalesAutomationService,
   ) { }
 
   private triggerAutoFollowupTemplate(lead: any): void {
@@ -527,6 +533,27 @@ export class LeadsService {
       // Ignore notification error
     }
 
+    void this.crmActivity?.recordEvent({
+      eventType: 'lead_created',
+      module: 'leads',
+      entityType: 'lead',
+      entityId: String(savedLead._id),
+      leadId: savedLead.leadId,
+      leadName: savedLead.name,
+      leadSource: savedLead.source || 'website',
+      newValue: { status: savedLead.status, phone: savedLead.phone },
+      actionLabel: 'Public website lead created',
+    });
+    if (assignee && assignee.name) {
+      void this.salesTelegram?.enqueueAssignmentAlert({
+        eventType: 'new_assignment',
+        leadObjectId: String(savedLead._id),
+        leadName: savedLead.name,
+        employeeId: assignee._id,
+        employeeName: assignee.name,
+      });
+      void this.smartSalesAutomation?.emitAssignmentEventToN8n(savedLead, String(assignee._id), undefined, false);
+    }
     return savedLead;
   }
 
@@ -708,6 +735,27 @@ export class LeadsService {
       // Ignore notification error
     }
 
+    if (assignee && assignee._id) {
+      void this.salesTelegram?.enqueueAssignmentAlert({
+        eventType: 'new_assignment',
+        leadObjectId: String(savedLead._id),
+        leadName: savedLead.name,
+        employeeId: assignee._id,
+        employeeName: assignee.name || 'Sales Representative',
+      });
+      void this.smartSalesAutomation?.emitAssignmentEventToN8n(savedLead, String(assignee._id), undefined, false);
+    }
+    void this.crmActivity?.recordEvent({
+      eventType: 'lead_created',
+      module: 'leads',
+      entityType: 'lead',
+      entityId: String(savedLead._id),
+      leadId: savedLead.leadId,
+      leadName: savedLead.name,
+      leadSource: savedLead.source || 'google',
+      newValue: { status: savedLead.status, assignedTo: assignee?.name || 'Unassigned' },
+      actionLabel: 'Google Ads lead created',
+    });
     return { lead: savedLead, duplicate: false };
   }
 
@@ -778,6 +826,34 @@ export class LeadsService {
     const manualOrigin = createLeadDto.originType || (saved.source === 'website' ? 'website_form' : 'manual');
     await this.attachLeadAttribution(saved, manualOrigin);
     await this.recordLeadEvent('generate_lead', saved, 'crm_server');
+    if (saved.assignedTo) {
+      void this.smartSalesAutomation?.emitAssignmentEventToN8n(saved, String(saved.assignedTo), userId, false);
+      void this.userModel.findById(saved.assignedTo).select('name').lean().then((u) => {
+        if (u?.name) {
+          void this.salesTelegram?.enqueueAssignmentAlert({
+            eventType: 'new_assignment',
+            leadObjectId: String(saved._id),
+            leadName: saved.name,
+            employeeId: saved.assignedTo,
+            employeeName: u.name,
+          });
+        }
+      }).catch(() => {});
+    }
+    void this.crmActivity?.recordEvent({
+      userId,
+      userName: user?.name,
+      role: user?.role,
+      eventType: 'lead_created',
+      module: 'leads',
+      entityType: 'lead',
+      entityId: String(saved._id),
+      leadId: saved.leadId,
+      leadName: saved.name,
+      leadSource: saved.source,
+      newValue: { status: saved.status, phone: saved.phone },
+      actionLabel: 'Created new lead',
+    });
     return saved;
   }
 
@@ -1012,6 +1088,114 @@ export class LeadsService {
 
     this.enqueueSheetsSync(lead, 'update', payload, user);
     this.enqueueMarketingSync(lead);
+    if (payload.assignedTo && String(payload.assignedTo) !== String(existing.assignedTo || '')) {
+      const prevAssignedId = existing.assignedTo ? String(existing.assignedTo) : null;
+      void this.smartSalesAutomation?.emitAssignmentEventToN8n(
+        lead,
+        String(payload.assignedTo),
+        userId || (user?._id ? String(user._id) : undefined),
+        Boolean(prevAssignedId),
+      );
+      void this.userModel.findById(payload.assignedTo).select('name').lean().then((u) => {
+        if (u?.name) {
+          void this.salesTelegram?.enqueueAssignmentAlert({
+            eventType: prevAssignedId ? 'reassignment' : 'new_assignment',
+            leadObjectId: String(lead._id),
+            leadName: lead.name,
+            employeeId: payload.assignedTo,
+            employeeName: u.name,
+          });
+          void this.crmActivity?.recordEvent({
+            userId: userId || user?._id,
+            userName: user?.name,
+            role: user?.role,
+            eventType: prevAssignedId ? 'lead_reassigned' : 'lead_assigned',
+            module: 'leads',
+            entityType: 'lead',
+            entityId: String(lead._id),
+            leadId: lead.leadId,
+            leadName: lead.name,
+            leadSource: lead.source,
+            previousValue: { assignedTo: prevAssignedId },
+            newValue: { assignedTo: String(payload.assignedTo), assignedToName: u.name },
+            actionLabel: prevAssignedId ? `Reassigned to ${u.name}` : `Assigned to ${u.name}`,
+          });
+        }
+      }).catch(() => {});
+    }
+    // FULL_DIFF_UPGRADED
+    if (payload.status && payload.status !== existing.status) {
+      if (lead.status === LeadStatus.INTERESTED) {
+        void this.smartSalesAutomation?.emitInterestedEventToN8n(lead, userId || (user?._id ? String(user._id) : undefined), existing.status);
+      }
+      void this.salesTelegram?.enqueueStatusChangeAlert({
+        leadObjectId: String(lead._id),
+        leadName: lead.name,
+        oldStatus: existing.status,
+        newStatus: lead.status,
+        updatedByName: user?.name,
+        updatedByUserId: userId || (user?._id ? String(user._id) : undefined),
+        assignedEmployeeId: lead.assignedTo,
+      });
+      void this.crmActivity?.recordEvent({
+        userId: userId || user?._id,
+        userName: user?.name,
+        role: user?.role,
+        eventType: 'lead_status_changed',
+        module: 'leads',
+        entityType: 'lead',
+        entityId: String(lead._id),
+        leadId: lead.leadId,
+        leadName: lead.name,
+        leadSource: lead.source,
+        previousValue: { status: existing.status },
+        newValue: { status: lead.status },
+        metadata: { phone: lead.phone, company: lead.company, city: lead.city, nextFollowup: lead.nextFollowup, lostReason: lead.lostReason },
+        actionLabel: `Status changed from ${existing.status} to ${lead.status}`,
+      });
+      if (lead.status === LeadStatus.WON || lead.status === LeadStatus.LOST) {
+        void this.crmActivity?.recordEvent({
+          userId: userId || user?._id,
+          userName: user?.name,
+          role: user?.role,
+          eventType: lead.status === LeadStatus.WON ? 'deal_won' : 'deal_lost',
+          module: 'leads',
+          entityType: 'lead',
+          entityId: String(lead._id),
+          leadId: lead.leadId,
+          leadName: lead.name,
+          leadSource: lead.source,
+          previousValue: { status: existing.status },
+          newValue: { status: lead.status },
+          actionLabel: lead.status === LeadStatus.WON ? 'Lead marked WON' : 'Lead marked LOST',
+        });
+      }
+    } else {
+      const prevDiff: Record<string, any> = {};
+      const newDiff: Record<string, any> = {};
+      for (const k of ['name', 'phone', 'email', 'company', 'city', 'estimatedValue', 'nextFollowup', 'requirement', 'source']) {
+        if (payload[k] !== undefined && String((existing as any)[k] ?? '') !== String(payload[k] ?? '')) {
+          prevDiff[k] = (existing as any)[k] ?? 'empty';
+          newDiff[k] = payload[k];
+        }
+      }
+      void this.crmActivity?.recordEvent({
+        userId: userId || user?._id,
+        userName: user?.name,
+        role: user?.role,
+        eventType: 'lead_edited',
+        module: 'leads',
+        entityType: 'lead',
+        entityId: String(lead._id),
+        leadId: lead.leadId,
+        leadName: lead.name,
+        leadSource: lead.source,
+        previousValue: prevDiff,
+        newValue: Object.keys(newDiff).length > 0 ? newDiff : { updatedFields: Object.keys(payload) },
+        metadata: { phone: lead.phone, company: lead.company, city: lead.city },
+        actionLabel: 'Updated lead details',
+      });
+    }
     return lead;
   }
 
@@ -1058,6 +1242,55 @@ export class LeadsService {
 
     this.enqueueSheetsSync(lead, 'update', { status }, userId ? { _id: userId } : undefined);
     this.enqueueMarketingSync(lead);
+    if (oldStatus !== status) {
+      if (status === LeadStatus.INTERESTED) {
+        void this.smartSalesAutomation?.emitInterestedEventToN8n(lead, userId, oldStatus);
+      }
+      void this.salesTelegram?.enqueueStatusChangeAlert({
+        leadObjectId: String(lead._id),
+        leadName: lead.name,
+        oldStatus,
+        newStatus: status,
+        updatedByUserId: userId,
+        assignedEmployeeId: lead.assignedTo,
+      });
+      void this.crmActivity?.recordEvent({
+        userId,
+        eventType: 'lead_status_changed',
+        module: 'leads',
+        entityType: 'lead',
+        entityId: String(lead._id),
+        leadId: lead.leadId,
+        leadName: lead.name,
+        leadSource: lead.source,
+        previousValue: { status: oldStatus },
+        newValue: { status },
+        metadata: {
+          phone: lead.phone,
+          company: lead.company,
+          city: lead.city,
+          nextFollowup: lead.nextFollowup,
+          ...(lostReason ? { lostReason } : {}),
+          ...(lead.notes?.length ? { remark: lead.notes[lead.notes.length - 1]?.text } : {}),
+        },
+        actionLabel: `Status changed from ${oldStatus} to ${status}`,
+      });
+      if (status === LeadStatus.WON || status === LeadStatus.LOST) {
+        void this.crmActivity?.recordEvent({
+          userId,
+          eventType: status === LeadStatus.WON ? 'deal_won' : 'deal_lost',
+          module: 'leads',
+          entityType: 'lead',
+          entityId: String(lead._id),
+          leadId: lead.leadId,
+          leadName: lead.name,
+          leadSource: lead.source,
+          previousValue: { status: oldStatus },
+          newValue: { status, ...(lostReason ? { lostReason } : {}) },
+          actionLabel: status === LeadStatus.WON ? 'Lead marked WON' : 'Lead marked LOST',
+        });
+      }
+    }
     return this.findOne(id);
   }
 
@@ -1079,6 +1312,8 @@ export class LeadsService {
       return this.findOne(id);
     }
 
+    const prevAssigneeId = lead.assignedTo ? String(lead.assignedTo) : null;
+    const prevAssignee = prevAssigneeId ? await this.userModel.findById(prevAssigneeId).select('name').lean() : null;
     const assignee = await this.userModel.findById(assignedTo).select('name email');
     if (!assignee) {
       throw new NotFoundException('Target assignee user not found');
@@ -1112,6 +1347,30 @@ export class LeadsService {
       // Ignore notification error
     }
 
+    if (prevAssigneeId !== String(assignedTo)) {
+      void this.smartSalesAutomation?.emitAssignmentEventToN8n(lead, String(assignedTo), userId, Boolean(prevAssigneeId));
+      void this.salesTelegram?.enqueueAssignmentAlert({
+        eventType: prevAssigneeId ? 'reassignment' : 'new_assignment',
+        leadObjectId: String(lead._id),
+        leadName: lead.name,
+        employeeId: assignedTo,
+        employeeName: assignee.name || 'Sales Representative',
+      });
+    }
+    void this.crmActivity?.recordEvent({
+      userId,
+      eventType: prevAssigneeId ? 'lead_reassigned' : 'lead_assigned',
+      module: 'leads',
+      entityType: 'lead',
+      entityId: String(lead._id),
+      leadId: lead.leadId,
+      leadName: lead.name,
+      leadSource: lead.source,
+      previousValue: { assignedTo: prevAssigneeId, assignedToName: prevAssignee?.name || 'Unassigned' },
+      newValue: { assignedTo, assignedToName: assignee.name || 'Employee' },
+      actionLabel: prevAssigneeId ? `Reassigned from ${prevAssignee?.name || 'Previous'} to ${assignee.name}` : `Assigned to ${assignee.name}`,
+    });
+
     return this.findOne(id);
   }
 
@@ -1132,6 +1391,18 @@ export class LeadsService {
     }
     await lead.save();
     this.enqueueSheetsSync(lead, 'update', { nextFollowup: lead.nextFollowup }, userId ? { _id: userId } : undefined);
+    void this.crmActivity?.recordEvent({
+      userId,
+      eventType: 'followup_created',
+      module: 'leads',
+      entityType: 'lead',
+      entityId: String(lead._id),
+      leadId: lead.leadId,
+      leadName: lead.name,
+      leadSource: lead.source,
+      newValue: { type: createFollowupDto.type || 'call', notes: createFollowupDto.notes, nextFollowup: lead.nextFollowup },
+      actionLabel: 'Added lead follow-up',
+    });
     return this.findOne(id);
   }
 
@@ -1148,6 +1419,18 @@ export class LeadsService {
 
     await lead.save();
     this.enqueueSheetsSync(lead, 'update', { notes: text }, userId ? { _id: userId } : undefined);
+    void this.crmActivity?.recordEvent({
+      userId,
+      eventType: 'remark_added',
+      module: 'leads',
+      entityType: 'lead',
+      entityId: String(lead._id),
+      leadId: lead.leadId,
+      leadName: lead.name,
+      leadSource: lead.source,
+      newValue: { remark: text.slice(0, 200) },
+      actionLabel: 'Added remark/note',
+    });
     return this.findOne(id);
   }
 
@@ -1155,6 +1438,17 @@ export class LeadsService {
     const result = await this.leadModel.findByIdAndDelete(id);
     if (!result) throw new NotFoundException('Lead not found');
     this.marketingSyncService?.enqueueDelete([result._id]);
+    void this.crmActivity?.recordEvent({
+      eventType: 'lead_deleted',
+      module: 'leads',
+      entityType: 'lead',
+      entityId: String(result._id),
+      leadId: result.leadId,
+      leadName: result.name,
+      leadSource: result.source,
+      previousValue: { status: result.status },
+      actionLabel: 'Lead deleted',
+    });
   }
 
   async delete(id: string): Promise<void> {
@@ -1353,6 +1647,19 @@ export class LeadsService {
       void this.recordLeadEvent('generate_lead', saved, 'crm_server');
     }
 
+    if (createdLeads.length > 0) {
+      void this.crmActivity?.recordEvent({
+        userId,
+        userName: user?.name,
+        role: user?.role,
+        eventType: 'lead_imported',
+        module: 'leads',
+        entityType: 'lead',
+        newValue: { importedCount: createdLeads.length, skippedCount },
+        actionLabel: `Imported ${createdLeads.length} leads`,
+      });
+    }
+
     return { importedCount: createdLeads.length, skippedCount, data: createdLeads };
   }
 
@@ -1478,6 +1785,21 @@ export class LeadsService {
     } catch (notifErr) {
       console.error('Error sending reminder notifications to admins:', notifErr);
     }
+
+    void this.crmActivity?.recordEvent({
+      userId: user?._id || user?.id,
+      userName: user?.name,
+      role: user?.role,
+      eventType: 'followup_completed',
+      module: 'leads',
+      entityType: 'lead',
+      entityId: String(updated._id),
+      leadId: updated.leadId,
+      leadName: updated.name,
+      leadSource: updated.source,
+      newValue: { note: body.note?.trim()?.slice(0, 200), status: updated.status },
+      actionLabel: 'Completed follow-up reminder',
+    });
 
     return updated;
   }

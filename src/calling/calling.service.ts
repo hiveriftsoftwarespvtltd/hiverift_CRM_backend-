@@ -8,6 +8,7 @@ import { UploadBatchDto, AssignContactsDto, LogCallDto } from './dto/calling.dto
 import { AttributionEngineService } from '../attribution/services/attribution-engine.service';
 import { TouchpointCollectorService } from '../attribution/services/touchpoint-collector.service';
 import { WhatsappInboxService } from '../whatsapp-campaigns/services/whatsapp-inbox.service';
+import { CrmActivityService } from '../telegram-intel/services/crm-activity.service';
 
 @Injectable()
 export class CallingService {
@@ -19,6 +20,7 @@ export class CallingService {
     @Optional() private readonly attributionEngine?: AttributionEngineService,
     @Optional() private readonly touchpointCollector?: TouchpointCollectorService,
     @Optional() @Inject(forwardRef(() => WhatsappInboxService)) private readonly whatsappInboxService?: WhatsappInboxService,
+    @Optional() private readonly crmActivity?: CrmActivityService,
   ) { }
 
   private async generateBatchNo(): Promise<string> {
@@ -337,6 +339,16 @@ export class CallingService {
       });
     }
 
+    void this.crmActivity?.recordEvent({
+      userId,
+      eventType: 'call_outcome_recorded',
+      module: 'calling',
+      entityType: 'calling_contact',
+      entityId: String(contact._id),
+      leadName: contact.name,
+      newValue: { callStatus: contact.callStatus, phone: contact.phone },
+      actionLabel: `Call outcome: ${contact.callStatus}`,
+    });
     return contact;
   }
 
