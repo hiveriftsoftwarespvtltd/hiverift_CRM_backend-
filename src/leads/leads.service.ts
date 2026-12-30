@@ -1401,8 +1401,11 @@ export class LeadsService {
     };
 
     lead.followups.push(followup as any);
-    if (createFollowupDto.nextAction) {
-      lead.nextFollowup = new Date(createFollowupDto.date);
+    if (createFollowupDto.date) {
+      const followupDate = new Date(createFollowupDto.date);
+      if (!Number.isNaN(followupDate.getTime()) && (createFollowupDto.nextAction || followupDate.getTime() > Date.now())) {
+        lead.nextFollowup = followupDate;
+      }
     }
     await lead.save();
     void this.leadSlaService?.markSlaMet(lead._id);

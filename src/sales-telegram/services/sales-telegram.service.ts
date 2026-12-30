@@ -599,7 +599,10 @@ export class SalesTelegramService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Sends a personal Follow-Up DUE reminder DM on @hiveriftsalesbot with 6 one-tap CRM buttons.
+   * Sends a Follow-Up DUE alert at the exact scheduled date & time on @hiveriftsalesbot:
+   * - Assigned Sales Rep & Admin CC (with 6 one-tap CRM buttons)
+   * - Other linked active Sales Reps (read-only team update)
+   * - SALES_TELEGRAM_GROUP_CHAT_ID (if configured in .env, read-only group alert)
    */
   async enqueueFollowupDueAlert(input: {
     leadObjectId: string;
@@ -613,47 +616,107 @@ export class SalesTelegramService implements OnModuleInit, OnModuleDestroy {
   }): Promise<void> {
     try {
       if (!this.isEnabled() || !this.botToken) return;
-      if (!input.employeeId || !Types.ObjectId.isValid(String(input.employeeId))) return;
 
-      const employeeObjId = new Types.ObjectId(String(input.employeeId));
-      const mapping = await this.employeeChatModel.findOne({ userId: employeeObjId, isActive: true }).lean();
-      if (!mapping?.telegramChatId || !/^\d+$/.test(String(mapping.telegramChatId).trim())) return;
+      const employeeObjId =
+        input.employeeId && Types.ObjectId.isValid(String(input.employeeId))
+          ? new Types.ObjectId(String(input.employeeId))
+          : undefined;
 
-      const recipientChatId = String(mapping.telegramChatId).trim();
-      const eventId = input.dedupeKey || `followup_due_${input.leadObjectId}_${Date.now()}`;
-      const dedupeKey = `${eventId}:${recipientChatId}`;
+      const [assignedUser, allSalesUsers, allActiveMappings] = await Promise.all([
+        employeeObjId ? this.userModel.findById(employeeObjId).select('name').lean() : Promise.resolve(null),
+        this.userModel.find({ role: 'sales', isActive: { $ne: false } }).select('_id name').lean(),
+        this.employeeChatModel.find({ isActive: true }).lean(),
+      ]);
+
+      const mappingByUserId = new Map(allActiveMappings.map((m) => [String(m.userId), m]));
+      const assignedMapping = employeeObjId ? mappingByUserId.get(String(employeeObjId)) : undefined;
+      const assignedName = assignedUser?.name || assignedMapping?.employeeName || 'Sales Representative';
+      const assignedChatId =
+        assignedMapping?.telegramChatId && /^\d+$/.test(String(assignedMapping.telegramChatId).trim())
+          ? String(assignedMapping.telegramChatId).trim()
+          : null;
+
+      const adminCcChats = (this.configService.get<string>('SALES_TELEGRAM_ADMIN_CC_CHAT_IDS') || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => /^\d+$/.test(s));
+
+      const groupChatIdRaw = (this.configService.get<string>('SALES_TELEGRAM_GROUP_CHAT_ID') || '').trim();
+      const groupChatId = /^-?\d+$/.test(groupChatIdRaw) ? groupChatIdRaw : '';
 
       const messageText = [
         '⏰ <b>FOLLOW-UP DUE ALERT</b>',
         '',
         `<b>Lead:</b> ${escapeHtml(input.leadName)} (${escapeHtml(input.leadId || '-')})`,
         `<b>Phone:</b> ${escapeHtml(input.phone || '-')}`,
+        `<b>Assigned To:</b> ${escapeHtml(assignedName)}`,
         `<b>Scheduled Time:</b> ${escapeHtml(input.scheduledIst)}`,
         `<b>Current Status:</b> ${formatStatusLabel(input.currentStatus)}`,
         '',
-        '<i>HiveRift CRM | Please call/follow up now</i>',
+        '<i>HiveRift Sales Team | Please call/follow up now</i>',
       ].join('\n');
 
-      await this.deliveryModel.create({
-        dedupeKey,
-        eventId,
-        eventType: 'followup_due',
-        employeeId: employeeObjId,
-        leadObjectId: String(input.leadObjectId),
-        recipientChatId,
-        messageText,
-        status: SalesDeliveryStatus.PENDING,
-        attempts: 0,
-        maxAttempts: 5,
-        nextRetryAt: new Date(),
-      });
+      const recipients: Array<{ chatId: string; leadObjectId?: string; employeeId?: Types.ObjectId }> = [];
+      const seenChatIds = new Set<string>();
 
-      setImmediate(() => {
-        void this.processQueue();
-      });
+      if (assignedChatId) {
+        seenChatIds.add(assignedChatId);
+        recipients.push({ chatId: assignedChatId, leadObjectId: String(input.leadObjectId), employeeId: employeeObjId });
+      }
+      for (const adminChatId of adminCcChats) {
+        if (seenChatIds.has(adminChatId)) continue;
+        seenChatIds.add(adminChatId);
+        recipients.push({ chatId: adminChatId, leadObjectId: String(input.leadObjectId), employeeId: employeeObjId });
+      }
+      for (const sUser of allSalesUsers) {
+        const sMap = mappingByUserId.get(String(sUser._id));
+        const sChatId =
+          sMap?.telegramChatId && /^\d+$/.test(String(sMap.telegramChatId).trim())
+            ? String(sMap.telegramChatId).trim()
+            : null;
+        if (!sChatId || seenChatIds.has(sChatId)) continue;
+        seenChatIds.add(sChatId);
+        recipients.push({ chatId: sChatId, leadObjectId: undefined, employeeId: sUser._id as Types.ObjectId });
+      }
+      if (groupChatId && !seenChatIds.has(groupChatId)) {
+        seenChatIds.add(groupChatId);
+        recipients.push({ chatId: groupChatId, leadObjectId: undefined, employeeId: employeeObjId });
+      }
+
+      if (recipients.length === 0) return;
+
+      const eventId = input.dedupeKey || `followup_due_${input.leadObjectId}_${Date.now()}`;
+      let queued = 0;
+      for (const rec of recipients) {
+        const dedupeKey = `${eventId}:${rec.chatId}`;
+        try {
+          await this.deliveryModel.create({
+            dedupeKey,
+            eventId,
+            eventType: 'followup_due',
+            employeeId: rec.employeeId,
+            leadObjectId: rec.leadObjectId,
+            recipientChatId: rec.chatId,
+            messageText,
+            status: SalesDeliveryStatus.PENDING,
+            attempts: 0,
+            maxAttempts: 5,
+            nextRetryAt: new Date(),
+          });
+          queued++;
+        } catch (dupErr: any) {
+          if (dupErr?.code !== 11000) throw dupErr;
+        }
+      }
+
+      if (queued > 0) {
+        setImmediate(() => {
+          void this.processQueue();
+        });
+      }
     } catch (err: any) {
       if (err?.code === 11000) return;
-      this.logger.warn(`Failed to enqueue follow-up due DM: ${err?.message}`);
+      this.logger.warn(`Failed to enqueue follow-up due alert: ${err?.message}`);
     }
   }
 
