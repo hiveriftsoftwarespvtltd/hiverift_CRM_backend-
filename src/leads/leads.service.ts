@@ -1419,6 +1419,29 @@ export class LeadsService {
       newValue: { type: createFollowupDto.type || 'call', notes: createFollowupDto.notes, nextFollowup: lead.nextFollowup },
       actionLabel: 'Added lead follow-up',
     });
+    const scheduledIst = lead.nextFollowup
+      ? `${new Intl.DateTimeFormat('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: true,
+        }).format(new Date(lead.nextFollowup))} IST`
+      : undefined;
+    void this.salesTelegram?.enqueueFollowupCreatedAlert({
+      leadObjectId: String(lead._id),
+      leadId: lead.leadId,
+      leadName: lead.name,
+      phone: lead.phone,
+      currentStatus: lead.status,
+      followupType: createFollowupDto.type || 'call',
+      notes: createFollowupDto.notes,
+      scheduledIst,
+      assignedEmployeeId: lead.assignedTo,
+      addedByUserId: userId,
+    });
     return this.findOne(id);
   }
 

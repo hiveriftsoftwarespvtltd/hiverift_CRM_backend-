@@ -468,6 +468,137 @@ export class SalesTelegramService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Sends a Follow-Up Added alert on @hiveriftsalesbot (HiveRift Sales Team):
+   * - Assigned Sales Rep & Admin CC (with 6 one-tap CRM buttons)
+   * - Other linked active Sales Reps (read-only team update)
+   * - SALES_TELEGRAM_GROUP_CHAT_ID (if configured in .env, read-only group alert)
+   */
+  async enqueueFollowupCreatedAlert(input: {
+    leadObjectId: string;
+    leadId?: string;
+    leadName: string;
+    phone?: string;
+    currentStatus?: string;
+    followupType?: string;
+    notes?: string;
+    scheduledIst?: string;
+    assignedEmployeeId?: string | Types.ObjectId;
+    addedByUserId?: string | Types.ObjectId;
+    dedupeKey?: string;
+  }): Promise<void> {
+    try {
+      if (!this.isEnabled() || !this.botToken) return;
+
+      const [addedByUser, allSalesUsers, allActiveMappings] = await Promise.all([
+        input.addedByUserId && Types.ObjectId.isValid(String(input.addedByUserId))
+          ? this.userModel.findById(input.addedByUserId).select('name').lean()
+          : Promise.resolve(null),
+        this.userModel.find({ role: 'sales', isActive: { $ne: false } }).select('_id name').lean(),
+        this.employeeChatModel.find({ isActive: true }).lean(),
+      ]);
+
+      const addedByName = addedByUser?.name || 'CRM User';
+      const mappingByUserId = new Map(allActiveMappings.map((m) => [String(m.userId), m]));
+      const assignedIdStr = input.assignedEmployeeId ? String(input.assignedEmployeeId) : '';
+      const assignedMapping = assignedIdStr ? mappingByUserId.get(assignedIdStr) : undefined;
+      const assignedChatId =
+        assignedMapping?.telegramChatId && /^\d+$/.test(String(assignedMapping.telegramChatId).trim())
+          ? String(assignedMapping.telegramChatId).trim()
+          : null;
+
+      const adminCcChats = (this.configService.get<string>('SALES_TELEGRAM_ADMIN_CC_CHAT_IDS') || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => /^\d+$/.test(s));
+
+      const groupChatIdRaw = (this.configService.get<string>('SALES_TELEGRAM_GROUP_CHAT_ID') || '').trim();
+      const groupChatId = /^-?\d+$/.test(groupChatIdRaw) ? groupChatIdRaw : '';
+
+      const lines = [
+        '🗓️ <b>FOLLOW-UP ADDED</b>',
+        '',
+        `<b>Lead:</b> ${escapeHtml(input.leadName)} (${escapeHtml(input.leadId || '-')})`,
+        `<b>Phone:</b> ${escapeHtml(input.phone || '-')}`,
+        `<b>Added By:</b> ${escapeHtml(addedByName)}`,
+        `<b>Type:</b> ${escapeHtml(String(input.followupType || 'call').toUpperCase())}`,
+        `<b>Status:</b> ${formatStatusLabel(input.currentStatus)}`,
+      ];
+      if (input.scheduledIst) {
+        lines.push(`<b>Next Follow-Up:</b> ${escapeHtml(input.scheduledIst)}`);
+      }
+      if (input.notes && String(input.notes).trim()) {
+        lines.push(`<b>Notes:</b> ${escapeHtml(String(input.notes).trim().slice(0, 400))}`);
+      }
+      lines.push('', '<i>HiveRift Sales Team | Live Notification</i>');
+      const messageText = lines.join('\n');
+
+      const recipients: Array<{ chatId: string; leadObjectId?: string; employeeId?: Types.ObjectId }> = [];
+      const seenChatIds = new Set<string>();
+      const assignedObjId =
+        assignedIdStr && Types.ObjectId.isValid(assignedIdStr) ? new Types.ObjectId(assignedIdStr) : undefined;
+
+      if (assignedChatId) {
+        seenChatIds.add(assignedChatId);
+        recipients.push({ chatId: assignedChatId, leadObjectId: String(input.leadObjectId), employeeId: assignedObjId });
+      }
+      for (const adminChatId of adminCcChats) {
+        if (seenChatIds.has(adminChatId)) continue;
+        seenChatIds.add(adminChatId);
+        recipients.push({ chatId: adminChatId, leadObjectId: String(input.leadObjectId), employeeId: assignedObjId });
+      }
+      for (const sUser of allSalesUsers) {
+        const sMap = mappingByUserId.get(String(sUser._id));
+        const sChatId =
+          sMap?.telegramChatId && /^\d+$/.test(String(sMap.telegramChatId).trim())
+            ? String(sMap.telegramChatId).trim()
+            : null;
+        if (!sChatId || seenChatIds.has(sChatId)) continue;
+        seenChatIds.add(sChatId);
+        recipients.push({ chatId: sChatId, leadObjectId: undefined, employeeId: sUser._id as Types.ObjectId });
+      }
+      if (groupChatId && !seenChatIds.has(groupChatId)) {
+        seenChatIds.add(groupChatId);
+        recipients.push({ chatId: groupChatId, leadObjectId: undefined, employeeId: assignedObjId });
+      }
+
+      if (recipients.length === 0) return;
+
+      const eventId = input.dedupeKey || `followup_created_${input.leadObjectId}_${Date.now()}`;
+      let queued = 0;
+      for (const rec of recipients) {
+        const dedupeKey = `${eventId}:${rec.chatId}`;
+        try {
+          await this.deliveryModel.create({
+            dedupeKey,
+            eventId,
+            eventType: 'followup_created',
+            employeeId: rec.employeeId,
+            leadObjectId: rec.leadObjectId,
+            recipientChatId: rec.chatId,
+            messageText,
+            status: SalesDeliveryStatus.PENDING,
+            attempts: 0,
+            maxAttempts: 5,
+            nextRetryAt: new Date(),
+          });
+          queued++;
+        } catch (dupErr: any) {
+          if (dupErr?.code !== 11000) throw dupErr;
+        }
+      }
+
+      if (queued > 0) {
+        setImmediate(() => {
+          void this.processQueue();
+        });
+      }
+    } catch (err: any) {
+      if (err?.code === 11000) return;
+      this.logger.warn(`Failed to enqueue follow-up created alert: ${err?.message}`);
+    }
+  }
+
+  /**
    * Sends a personal Follow-Up DUE reminder DM on @hiveriftsalesbot with 6 one-tap CRM buttons.
    */
   async enqueueFollowupDueAlert(input: {
