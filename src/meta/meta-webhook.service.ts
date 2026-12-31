@@ -18,6 +18,7 @@ import { SalesTelegramService } from '../sales-telegram/services/sales-telegram.
 import { SmartSalesAutomationService } from '../sales-telegram/services/smart-sales-automation.service';
 import { CrmActivityService } from '../telegram-intel/services/crm-activity.service';
 import { LeadSlaService } from '../leads/lead-sla.service';
+import { buildHmiPayloadFromLeadDoc, pushLeadToHmi } from '../services/hmiWebhook';
 
 function sanitizePhone(phoneStr?: string): string {
   if (!phoneStr) return '';
@@ -95,6 +96,7 @@ export class MetaWebhookService {
         newValue: { status: savedLead.status, assignedTo: assignee?.name || 'Unassigned' },
         actionLabel: `Meta/WhatsApp lead created (${savedLead.source || 'META'})`,
       });
+      void pushLeadToHmi(buildHmiPayloadFromLeadDoc(savedLead, new Date()));
     } catch (slaErr: any) {
       this.logger.warn(`Failed to trigger SLA/Telegram on lead ${savedLead.leadId}: ${slaErr?.message}`);
     }

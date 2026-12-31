@@ -42,6 +42,7 @@ import { CrmActivityService } from '../telegram-intel/services/crm-activity.serv
 import { SalesTelegramService } from '../sales-telegram/services/sales-telegram.service';
 import { SmartSalesAutomationService } from '../sales-telegram/services/smart-sales-automation.service';
 import { LeadSlaService } from './lead-sla.service';
+import { buildHmiPayloadFromLeadDoc, pushLeadToHmi } from '../services/hmiWebhook';
 
 @Injectable()
 export class LeadsService {
@@ -155,7 +156,23 @@ export class LeadsService {
     changedFields: Record<string, any> = {},
     user?: any,
   ): void {
-    if (!this.googleSyncService || !lead) return;
+    if (!lead) return;
+
+    // Fire-and-forget Zero-PII push to HiveRift Marketing Intelligence (HMI)
+    // Trigger on lead creation or status/assignment/city/value/campaign changes only
+    const shouldPushHmi =
+      operation === 'create' ||
+      (operation === 'update' &&
+        (changedFields.status !== undefined ||
+          changedFields.assignedTo !== undefined ||
+          changedFields.city !== undefined ||
+          changedFields.estimatedValue !== undefined ||
+          changedFields.utmCampaign !== undefined));
+    if (shouldPushHmi) {
+      void pushLeadToHmi(buildHmiPayloadFromLeadDoc(lead, new Date()));
+    }
+
+    if (!this.googleSyncService) return;
     setImmediate(async () => {
       try {
         const events = await this.googleSyncService!.enqueueCrmLeadChange(lead, operation, changedFields, {
