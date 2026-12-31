@@ -329,17 +329,46 @@ export class CrmActivityService {
     limit?: number;
   }) {
     const filter: any = {};
+    const parseIstStart = (val: string) => {
+      const trimmed = String(val).trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return new Date(`${trimmed}T00:00:00.000+05:30`);
+      const d = new Date(trimmed);
+      return Number.isNaN(d.getTime()) ? null : d;
+    };
+    const parseIstEnd = (val: string) => {
+      const trimmed = String(val).trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return new Date(`${trimmed}T23:59:59.999+05:30`);
+      const d = new Date(trimmed);
+      return Number.isNaN(d.getTime()) ? null : d;
+    };
+
     if (query.from || query.to) {
       filter.createdAt = {};
-      if (query.from) filter.createdAt.$gte = new Date(query.from);
-      if (query.to) filter.createdAt.$lte = new Date(query.to);
+      if (query.from) {
+        const s = parseIstStart(query.from);
+        if (s) filter.createdAt.$gte = s;
+        // If only a single YYYY-MM-DD date is provided, bound it to that exact IST day
+        if (!query.to && /^\d{4}-\d{2}-\d{2}$/.test(String(query.from).trim())) {
+          const e = parseIstEnd(query.from);
+          if (e) filter.createdAt.$lte = e;
+        }
+      }
+      if (query.to) {
+        const e = parseIstEnd(query.to);
+        if (e) filter.createdAt.$lte = e;
+      }
+      if (Object.keys(filter.createdAt).length === 0) delete filter.createdAt;
     }
     if (query.userId && Types.ObjectId.isValid(query.userId)) {
       filter.userId = new Types.ObjectId(query.userId);
     }
     if (query.eventType && query.eventType !== 'all') filter.eventType = query.eventType;
     if (query.module && query.module !== 'all') filter.module = query.module;
-    if (query.leadId) filter.leadId = query.leadId.trim();
+    if (query.leadId && query.leadId.trim()) {
+      const escaped = query.leadId.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const rx = new RegExp(escaped, 'i');
+      filter.$or = [{ leadId: rx }, { leadName: rx }, { entityId: rx }, { tabName: rx }];
+    }
     if (query.leadStatus && query.leadStatus !== 'all') {
       filter['newValue.status'] = query.leadStatus;
     }
@@ -359,6 +388,17 @@ export class CrmActivityService {
       page,
       limit,
     };
+  }
+
+  async deleteActivityLogs(ids: string[]): Promise<{ deletedCount: number }> {
+    const validIds = (Array.isArray(ids) ? ids : [])
+      .map((id) => String(id || '').trim())
+      .filter((id) => Types.ObjectId.isValid(id))
+      .map((id) => new Types.ObjectId(id));
+    if (validIds.length === 0) return { deletedCount: 0 };
+
+    const res = await this.activityModel.deleteMany({ _id: { $in: validIds } });
+    return { deletedCount: res?.deletedCount || 0 };
   }
 
   async getDashboardSummary() {

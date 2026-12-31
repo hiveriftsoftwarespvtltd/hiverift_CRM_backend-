@@ -105,6 +105,14 @@ export class TelegramIntelController {
     return { success: true, data };
   }
 
+  @Post('activity/delete')
+  @Roles('admin', 'management')
+  async deleteActivity(@Body() body: { ids?: string[] }) {
+    const ids = Array.isArray(body?.ids) ? body.ids : [];
+    const data = await this.activityService.deleteActivityLogs(ids);
+    return { success: true, message: `${data.deletedCount} activity log(s) deleted`, data };
+  }
+
   @Get('deliveries')
   @Roles('admin', 'management')
   async getDeliveries(@Query('limit') limit?: string) {
