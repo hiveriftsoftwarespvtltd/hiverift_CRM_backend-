@@ -512,7 +512,10 @@ export class MetaWebhookService {
     const cleanEmail = mapped.email ? String(mapped.email).toLowerCase().trim() : undefined;
 
     // 4. SECONDARY DUP CHECK by Phone & Email (Only for valid real contact info)
-    let existingLeadByContact: LeadDocument | null = null;
+    // 4. External Meta/Facebook/Instagram Form Policy:
+    // ALWAYS create a new lead even if phone/email already exists in CRM,
+    // and mark it with isDuplicate + reference to the original lead.
+    let duplicateMatch: { originalId: Types.ObjectId; originalLeadId: string; reason: string } | null = null;
     if (finalPhone !== '0000000000' || cleanEmail) {
       const dupConditions: any[] = [];
       if (finalPhone !== '0000000000') {
@@ -523,47 +526,31 @@ export class MetaWebhookService {
         dupConditions.push({ email: new RegExp(`^${cleanEmail.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&')}$`, 'i') });
       }
       if (dupConditions.length > 0) {
-        existingLeadByContact = await this.leadModel.findOne({ $or: dupConditions });
+        const existingLeadByContact = await this.leadModel
+          .findOne({ $or: dupConditions })
+          .sort({ createdAt: 1 })
+          .select('_id leadId phone whatsapp email')
+          .lean();
+        if (existingLeadByContact) {
+          const phoneMatched =
+            finalPhone !== '0000000000' &&
+            (String(existingLeadByContact.phone || '').includes(finalPhone) ||
+              String(existingLeadByContact.whatsapp || '').includes(finalPhone));
+          const emailMatched =
+            Boolean(cleanEmail) &&
+            String(existingLeadByContact.email || '').toLowerCase().trim() === cleanEmail;
+          const reason =
+            phoneMatched && emailMatched ? 'phone+email' : phoneMatched ? 'phone' : 'email';
+          duplicateMatch = {
+            originalId: existingLeadByContact._id as Types.ObjectId,
+            originalLeadId: existingLeadByContact.leadId || String(existingLeadByContact._id),
+            reason,
+          };
+          this.logger.log(
+            `Duplicate Meta Form Contact Detected (${reason}) matching ${duplicateMatch.originalLeadId}. Creating new lead flagged as duplicate (metaLeadId=${leadgenId}).`,
+          );
+        }
       }
-    }
-
-    if (existingLeadByContact) {
-      this.logger.log(`Duplicate Contact Detected: Lead ${existingLeadByContact.leadId} matches phone/email. Enriching with Meta attribution (metaLeadId=${leadgenId}).`);
-
-      // Update missing attribution without creating duplicate lead
-      existingLeadByContact.metaLeadId = leadgenId;
-      if (!existingLeadByContact.platform && mapped.platform) existingLeadByContact.platform = mapped.platform;
-      if (!existingLeadByContact.campaignId && mapped.campaignId) existingLeadByContact.campaignId = mapped.campaignId;
-      if (!existingLeadByContact.campaignName && mapped.campaignName) existingLeadByContact.campaignName = mapped.campaignName;
-      if (!existingLeadByContact.adSetId && mapped.adSetId) existingLeadByContact.adSetId = mapped.adSetId;
-      if (!existingLeadByContact.adSetName && mapped.adSetName) existingLeadByContact.adSetName = mapped.adSetName;
-      if (!existingLeadByContact.adId && mapped.adId) existingLeadByContact.adId = mapped.adId;
-      if (!existingLeadByContact.adName && mapped.adName) existingLeadByContact.adName = mapped.adName;
-      if (!existingLeadByContact.formId && mapped.formId) existingLeadByContact.formId = mapped.formId;
-      if (!existingLeadByContact.formName && mapped.formName) existingLeadByContact.formName = mapped.formName;
-      if (mapped.metaRawData) existingLeadByContact.metaRawData = mapped.metaRawData;
-
-      const enrichedLead = await existingLeadByContact.save();
-      this.marketingSyncService?.enqueueSync(enrichedLead);
-      if (this.attributionEngine) {
-        void this.attributionEngine
-          .attachAttributionToLead({
-            lead: enrichedLead,
-            originType: 'meta_instant_form',
-            signal: {
-              source: mapped.platform || 'meta',
-              medium: 'paid_social',
-              campaign: mapped.campaignName,
-              content: mapped.adName,
-              utmId: mapped.campaignId,
-              adId: mapped.adId,
-              adsetId: mapped.adSetId,
-              originType: 'meta_instant_form',
-            },
-          })
-          .catch(() => { });
-      }
-      return enrichedLead;
     }
 
     // 5. CREATE NEW CRM LEAD (Case C)
@@ -575,6 +562,13 @@ export class MetaWebhookService {
       notesArr.push({
         _id: new Types.ObjectId(),
         text: `Auto-assigned to ${assignee.name} via Round Robin`,
+        createdAt: new Date(),
+      });
+    }
+    if (duplicateMatch) {
+      notesArr.push({
+        _id: new Types.ObjectId(),
+        text: `Duplicate Lead detected (matched ${duplicateMatch.reason} with ${duplicateMatch.originalLeadId}). Created as a separate lead for new Meta form submission.`,
         createdAt: new Date(),
       });
     }
@@ -603,6 +597,10 @@ export class MetaWebhookService {
       campaignId: mapped.campaignId,
       campaignName: mapped.campaignName,
       adSetId: mapped.adSetId,
+      isDuplicate: Boolean(duplicateMatch),
+      duplicateOfId: duplicateMatch?.originalId,
+      duplicateOfLeadId: duplicateMatch?.originalLeadId,
+      duplicateMatchReason: duplicateMatch?.reason,
       adSetName: mapped.adSetName,
       adId: mapped.adId,
       adName: mapped.adName,
@@ -680,12 +678,14 @@ export class MetaWebhookService {
         });
     }
 
+    const dupTag = duplicateMatch ? ' [DUPLICATE]' : '';
+    const dupNote = duplicateMatch ? ` (Duplicate ${duplicateMatch.reason} of ${duplicateMatch.originalLeadId})` : '';
     await this.notifyLeadCreation(
       savedLead,
       assignee,
-      `📣 New Facebook Lead: ${savedLead.name}`,
-      `A new lead came from Facebook Lead Ads (${savedLead.campaignName || 'Campaign'}) - Phone: ${finalPhone}${assignee ? ` — Auto-assigned to ${assignee.name}` : ''}`,
-      `A new Facebook Lead Ad (${savedLead.campaignName || 'Campaign'}) - Phone: ${finalPhone} was auto-assigned to you.`,
+      `📣 New Facebook Lead${dupTag}: ${savedLead.name}`,
+      `A new lead came from Facebook Lead Ads (${savedLead.campaignName || 'Campaign'}) - Phone: ${finalPhone}${dupNote}${assignee ? ` — Auto-assigned to ${assignee.name}` : ''}`,
+      `A new Facebook Lead Ad (${savedLead.campaignName || 'Campaign'}) - Phone: ${finalPhone}${dupNote} was auto-assigned to you.`,
     );
 
     return savedLead;

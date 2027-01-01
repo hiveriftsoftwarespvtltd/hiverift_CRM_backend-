@@ -410,7 +410,10 @@ export class LeadsService {
     const serviceCategory = body.serviceCategory || body.service_category || body.service || undefined;
     const formType = body.formType || body.form_type || undefined;
 
-    // Duplicate lead policy: preserve original lead & firstTouch, update latestTouch & touchpoints
+    // External Website Form Policy:
+    // ALWAYS create a new lead even if phone/email already exists in CRM,
+    // and mark it with isDuplicate + reference to the original lead.
+    let duplicateMatch: { originalId: Types.ObjectId; originalLeadId: string; reason: string } | null = null;
     const dupConds: any[] = [];
     if (cleanPhone && cleanPhone.length === 10) {
       const phoneRegex = new RegExp(cleanPhone);
@@ -422,49 +425,48 @@ export class LeadsService {
       });
     }
     if (dupConds.length > 0 && typeof this.leadModel.findOne === 'function') {
-      const existingPublicLead = await this.leadModel.findOne({ $or: dupConds });
-      if (existingPublicLead && typeof existingPublicLead.save === 'function') {
-        if (visitorId && !existingPublicLead.visitorId) existingPublicLead.visitorId = visitorId;
-        if (!existingPublicLead.utmSource && utmSource) existingPublicLead.utmSource = String(utmSource).trim();
-        if (!existingPublicLead.utmMedium && utmMedium) existingPublicLead.utmMedium = String(utmMedium).trim();
-        if (!existingPublicLead.utmCampaign && utmCampaign) existingPublicLead.utmCampaign = String(utmCampaign).trim();
-        if (!existingPublicLead.gclid && gclid) existingPublicLead.gclid = gclid;
-        if (!existingPublicLead.fbclid && fbclid) existingPublicLead.fbclid = fbclid;
-        existingPublicLead.notes = existingPublicLead.notes || [];
-        existingPublicLead.notes.push({
-          _id: new Types.ObjectId(),
-          text: `Repeat website enquiry received${utmCampaign ? ` (Campaign: ${utmCampaign})` : ''}`,
-          createdAt: new Date(),
-        } as any);
-        const savedDup = await existingPublicLead.save();
-        await this.attachLeadAttribution(savedDup, originType, {
-          visitorId,
-          source: utmSource || source,
-          medium: utmMedium,
-          campaign: utmCampaign,
-          content: utmContent,
-          term: utmTerm,
-          utmId,
-          landingPath,
-          referrerHost,
-          gclid,
-          gbraid,
-          wbraid,
-          fbclid,
-          placement,
-          consentStatus: body.consentStatus,
-          consentVersion: body.consentVersion,
-        });
-        await this.recordLeadEvent('generate_lead', savedDup, 'crm_server');
-        this.enqueueSheetsSync(savedDup, 'update');
-        this.enqueueMarketingSync(savedDup);
-        return savedDup;
+      const dupQuery: any = this.leadModel.findOne({ $or: dupConds });
+      const existingPublicLead =
+        dupQuery && typeof dupQuery.sort === 'function'
+          ? await dupQuery.sort({ createdAt: 1 }).select('_id leadId phone whatsapp email').lean()
+          : await dupQuery;
+      if (existingPublicLead) {
+        const phoneMatched =
+          Boolean(cleanPhone && cleanPhone.length === 10) &&
+          (String(existingPublicLead.phone || '').includes(cleanPhone) ||
+            String(existingPublicLead.whatsapp || '').includes(cleanPhone));
+        const emailMatched =
+          Boolean(email) &&
+          String(existingPublicLead.email || '').toLowerCase().trim() === email;
+        const reason =
+          phoneMatched && emailMatched ? 'phone+email' : phoneMatched ? 'phone' : 'email';
+        duplicateMatch = {
+          originalId: existingPublicLead._id as Types.ObjectId,
+          originalLeadId: existingPublicLead.leadId || String(existingPublicLead._id),
+          reason,
+        };
       }
     }
 
     // Auto-generate leadId
     const leadId = await this.generateLeadId();
     const assignee = this.leadRoundRobinService ? await this.leadRoundRobinService.getNextAssignee() : null;
+
+    const initialNotes: any[] = [];
+    if (assignee) {
+      initialNotes.push({
+        _id: new Types.ObjectId(),
+        text: `Auto-assigned to ${assignee.name} via Round Robin`,
+        createdAt: new Date(),
+      });
+    }
+    if (duplicateMatch) {
+      initialNotes.push({
+        _id: new Types.ObjectId(),
+        text: `Duplicate Lead detected (matched ${duplicateMatch.reason} with ${duplicateMatch.originalLeadId}). Created as a separate lead for new enquiry.`,
+        createdAt: new Date(),
+      });
+    }
 
     const newLead = new this.leadModel({
       leadId,
@@ -505,15 +507,11 @@ export class LeadsService {
       statusUpdatedAt: new Date(),
       assignedTo: assignee ? assignee._id : undefined,
       createdBy: undefined,
-      notes: assignee
-        ? [
-            {
-              _id: new Types.ObjectId(),
-              text: `Auto-assigned to ${assignee.name} via Round Robin`,
-              createdAt: new Date(),
-            },
-          ]
-        : [],
+      isDuplicate: Boolean(duplicateMatch),
+      duplicateOfId: duplicateMatch?.originalId,
+      duplicateOfLeadId: duplicateMatch?.originalLeadId,
+      duplicateMatchReason: duplicateMatch?.reason,
+      notes: initialNotes,
     });
 
     const savedLead = await newLead.save();
@@ -529,12 +527,14 @@ export class LeadsService {
     await this.recordLeadEvent('generate_lead', savedLead, 'crm_server');
 
     // Trigger realtime notification to assigned rep & admin / management team
+    const dupTag = duplicateMatch ? ' [DUPLICATE]' : '';
+    const dupNote = duplicateMatch ? ` (Duplicate ${duplicateMatch.reason} of ${duplicateMatch.originalLeadId})` : '';
     try {
       if (assignee) {
         await this.notificationsService.create({
           userId: assignee._id.toString(),
-          title: `🌐 New Website Lead Assigned: ${name}`,
-          message: `A new incoming lead (${finalPhone}) was auto-assigned to you.`,
+          title: `🌐 New Website Lead Assigned${dupTag}: ${name}`,
+          message: `A new incoming lead (${finalPhone})${dupNote} was auto-assigned to you.`,
           type: 'lead_assigned',
         });
       }
@@ -543,8 +543,8 @@ export class LeadsService {
       for (const admin of admins) {
         await this.notificationsService.create({
           userId: admin._id.toString(),
-          title: `🌐 New Website Lead: ${name}`,
-          message: `A new lead has been submitted via Landing Page form (${finalPhone})${assignee ? ` and auto-assigned to ${assignee.name}` : ''}.`,
+          title: `🌐 New Website Lead${dupTag}: ${name}`,
+          message: `A new lead has been submitted via Landing Page form (${finalPhone})${dupNote}${assignee ? ` and auto-assigned to ${assignee.name}` : ''}.`,
           type: 'lead_assigned',
         });
       }

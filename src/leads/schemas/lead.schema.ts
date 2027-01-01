@@ -386,6 +386,19 @@ export class Lead {
 
   @Prop({ type: Date })
   lastFollowupDueAlertFor?: Date;
+
+  // Duplicate Lead Marker (for external form submissions: Website / Facebook / Instagram)
+  @Prop({ default: false, index: true })
+  isDuplicate?: boolean;
+
+  @Prop({ type: Types.ObjectId, ref: 'Lead' })
+  duplicateOfId?: Types.ObjectId;
+
+  @Prop({ trim: true })
+  duplicateOfLeadId?: string;
+
+  @Prop({ trim: true })
+  duplicateMatchReason?: string; // 'phone' | 'email' | 'phone+email'
 }
 
 export const LeadSchema = SchemaFactory.createForClass(Lead);
